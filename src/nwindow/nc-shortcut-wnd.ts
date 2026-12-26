@@ -1,3 +1,4 @@
+import { preferences } from "../preferences";
 import { SHORTCUT_SLOTS_PER_PAGE, SHORTCUT_PAGE_COUNT } from "../network/game-packets";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import NCTooltip, { type TooltipInfo_T } from "./nc-tooltip";
@@ -218,9 +219,9 @@ export class NCShortCutWnd { // NCShortCutWnd: NCConsole 0x10061d76 SetWindowPos
         }
 
         const owner = this.layer.getManager().getWindowOwner();
-        const saved = owner === null ? null : localStorage.getItem(`wnd:${owner}:${this.name}:horizontal`);
+        const saved = owner === null ? null : preferences.getItem(`wnd:${owner}:${this.name}:horizontal`);
         const horizontal = saved === null ? false : JSON.parse(saved);
-        const page = this.bar && owner !== null ? Number(localStorage.getItem(`wnd:${owner}:${this.name}:page`) ?? this.bar) : this.page;
+        const page = this.bar && owner !== null ? Number(preferences.getItem(`wnd:${owner}:${this.name}:page`) ?? this.bar) : this.page;
 
         if (typeof horizontal !== "boolean") throw new Error(`Invalid shortcut orientation.`);
         this.updateLock();
@@ -234,10 +235,10 @@ export class NCShortCutWnd { // NCShortCutWnd: NCConsole 0x10061d76 SetWindowPos
     public getPage() { return this.page; }
 
     protected getLockKey() { return `wnd:${this.layer.getManager().getWindowOwner()}:ShortCutWnd:locked`; } // ShortcutWnd.uc IsLockShortcutWnd, one lock for all bars
-    public isLocked() { return !this.touch && localStorage.getItem(this.getLockKey()) === "true"; }
+    public isLocked() { return !this.touch && preferences.getItem(this.getLockKey()) === "true"; }
 
     protected toggleLock() {
-        localStorage.setItem(this.getLockKey(), String(!this.isLocked()));
+        preferences.setItem(this.getLockKey(), String(!this.isLocked()));
         this.updateLock();
     }
 
@@ -291,7 +292,7 @@ export class NCShortCutWnd { // NCShortCutWnd: NCConsole 0x10061d76 SetWindowPos
         const owner = this.layer.getManager().getWindowOwner();
 
         this.page = page;
-        if (this.bar && owner !== null) localStorage.setItem(`wnd:${owner}:${this.name}:page`, String(page));
+        if (this.bar && owner !== null) preferences.setItem(`wnd:${owner}:${this.name}:page`, String(page));
         this.update();
     }
 
@@ -306,7 +307,7 @@ export class NCShortCutWnd { // NCShortCutWnd: NCConsole 0x10061d76 SetWindowPos
         const owner = this.layer.getManager().getWindowOwner();
 
         if (save && owner !== null) {
-            localStorage.setItem(`wnd:${owner}:${this.name}:horizontal`, JSON.stringify(this.isHorizontal));
+            preferences.setItem(`wnd:${owner}:${this.name}:horizontal`, JSON.stringify(this.isHorizontal));
             this.layer.saveWindowPosition(this.element);
         }
     }
@@ -414,7 +415,7 @@ export class NCShortCutWnd { // NCShortCutWnd: NCConsole 0x10061d76 SetWindowPos
         }, up => this.onMouseUp(up as MouseEvent));
     }
 
-    protected onMouseUp(event: MouseEvent) { // NWindow 0x10107df0: register destination, delete source, then register the old destination.
+    protected onMouseUp(event: MouseEvent) {
         const source = this.pressedSlot, page = this.pressedPage;
 
         this.cancelPress();
@@ -525,6 +526,7 @@ export class NCShortCutWnd { // NCShortCutWnd: NCConsole 0x10061d76 SetWindowPos
             const slot = this.arrSlots[i], entry = this.entries[this.page * SHORTCUT_SLOTS_PER_PAGE + i];
             const isPressed = this.isPressed && i === this.pressedSlot;
 
+            slot.touch?.classList.toggle("is-empty", !entry);
             slot.icon.hidden = slot.outline.hidden = slot.outlineDown.hidden = slot.toggle.hidden = true;
             slot.acronym.replaceChildren();
             slot.coolTexture = null;

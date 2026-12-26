@@ -689,13 +689,14 @@ export class NetworkCommunity {
 
         if (!text) return;
 
-        this.addChat(object, this.network.actors.npcNames.get(id) || `npc#${id}`, text, type);
+        this.addChat(object, this.network.ui.getStrings().npcNames[id] || `npc#${id}`, text, type);
     }
 
     public onSystemMessage(packet: PacketReader) {
         const message = this.readSystemMessage(packet);
 
         this.showSystemMessage(message.id, message.text);
+        if (message.id === SystemMessage_T.ServerText && message.params[0]?.startsWith("Hunt: stopped.")) this.network.ui.setHunting(false);
         if (message.id === SystemMessage_T.SkillEnchantSucceeded || message.id === SystemMessage_T.SkillEnchantFailed)
             this.network.requestSkillList();
         this.network.combat.onSystemMessage(message.id);
@@ -741,7 +742,7 @@ export class NetworkCommunity {
                 case GamePackets.SystemMessageParam_T.TYPE_NUMBER: params.push(String(packet.d())); break;
                 case GamePackets.SystemMessageParam_T.TYPE_NPC_NAME: {
                     const id = packet.d() - GamePackets.NPC_ID_OFFSET;
-                    params.push(this.network.actors.npcNames.get(id) || `npc#${id}`);
+                    params.push(strings.npcNames[id] || `npc#${id}`);
                     break;
                 }
                 case GamePackets.SystemMessageParam_T.TYPE_ITEM_NAME: {

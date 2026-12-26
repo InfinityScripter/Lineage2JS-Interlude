@@ -336,6 +336,7 @@ export class PackageCache {
             const data = this.packages.get(path);
             if (!data.complete) continue;
             await storeCachedPackage(path, this.settings, data);
+            if (!isCacheWritable(this.settings)) return;
             const stored = await loadCachedPackage(path, this.settings);
             if (!stored?.library.complete || stored.library.identity !== data.identity || !stored.library.resolver) throw new Error(`Package '${path}' was not durably published.`);
             validatePackageResolver(stored.library);

@@ -550,7 +550,9 @@ export class NetworkManager implements IEngineComponent<GameManager> {
     }
 
     public leaveWorld() {
+        this.session.stopResumeWatch();
         this.session.timeCheck = null;
+        this.ui.setHunting(false);
         this.pingFrameTime = 0;
         this.plugins.leaveWorld();
         this.combat.leaveWorld();
@@ -613,9 +615,8 @@ export class NetworkManager implements IEngineComponent<GameManager> {
         this.gnoCategory = this.gnoElapsed = 0;
         this.gnoObjectId = -1;
         this.items.inventory.clear();
-        this.items.shortcuts.clear();
+        this.items.resetShortCuts();
         this.items.autoSoulShots.clear();
-        this.ui.clearShortCuts();
         this.ui.setInventoryOrderOwner(null, 0);
         this.ui.setInventory([]);
         this.items.skills.clear();
@@ -789,6 +790,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
                 const message = `Game server refused the session (reason ${packet.d()}).`;
 
                 if (this.session.gmTransfer) this.session.gmTransfer.error = message;
+                else this.session.cancelLogin();
                 this.ui.showMessage(message);
                 break;
             }
@@ -1002,13 +1004,15 @@ export class NetworkManager implements IEngineComponent<GameManager> {
             case GamePackets.GameServerPacket_T.SystemMessage: this.community.onSystemMessage(packet); break;
             case GamePackets.GameServerPacket_T.ConfirmDlg: this.community.onConfirmDlg(packet); break;
             case GamePackets.GameServerPacket_T.NpcHtmlMessage: this.community.onNpcHtmlMessage(packet); break;
-            case GamePackets.GameServerPacket_T.ShortCutInit:
-                this.items.shortcuts.clear();
-                this.ui.clearShortCuts();
-
-                for (let i = 0, count = packet.d(); i < count; i++) this.items.setShortCut(GamePackets.readShortCut(packet, true));
+            case GamePackets.GameServerPacket_T.ShortCutInit: {
+                const entries: GamePackets.ShortCut_T[] = [];
+                for (let i = 0, count = packet.d(); i < count; i++) entries.push(GamePackets.readShortCut(packet, true));
+                const reply = packet.getRemaining() === 16 && packet.d() === GamePackets.SHORTCUT_MOVE_VERSION
+                    ? { requestId: packet.d(), classIndex: packet.d(), ok: packet.d() === 1 } : null;
+                this.items.onShortCutInit(entries, reply);
                 break;
-            case GamePackets.GameServerPacket_T.ShortCutRegister: this.items.setShortCut(GamePackets.readShortCut(packet, false)); break;
+            }
+            case GamePackets.GameServerPacket_T.ShortCutRegister: this.items.onShortCutRegister(GamePackets.readShortCut(packet, false)); break;
             case GamePackets.GameServerPacket_T.ShortCutDelete: this.items.onShortCutDelete(packet); break;
             case GamePackets.GameServerPacket_T.ManagePledgePower: this.community.onManagePledgePower(packet); break;
             case GamePackets.GameServerPacket_T.StartPledgeWar: this.community.pledgeWarStart = GamePackets.readPledgeWar(packet, true); break;
@@ -1390,7 +1394,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
     }
 
     public useAction(id: ActionType_T, ctrl: boolean = false, shift: boolean = false, radius: number = 200) {
-        if (!this.actors.inWorld) return;
+        if (!this.actors.inWorld) return 0;
 
         const category = this.ui.getStrings().actions[id]?.category;
         if (category === ActionCategory_T.Pet || category === ActionCategory_T.Summon) this.plugins.publishEvent("servitorCommand", undefined, false);
@@ -1421,6 +1425,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
                 if (next) {
                     this.nextTargetLock = true;
                     this.session.game.action(next.objectId, this.getPlayerLocation(), shift);
+                    return next.objectId;
                 }
                 break;
             }
@@ -1509,6 +1514,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
                 break;
             }
         }
+        return 0;
     }
 
     public requestRestart() { return this.session.requestRestart(); }

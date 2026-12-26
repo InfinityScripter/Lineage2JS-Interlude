@@ -1,4 +1,5 @@
 import DecodeEngine from "./decode-engine";
+import { initializeFileStorage } from "../../browser";
 import type { MainToWorkerMessage_T, WorkerToMainMessage_T } from "./decode-protocol";
 import { selectAssetFiles, setServedAssets } from "../asset-source";
 import { withAssetSources, releaseAssetSources } from "../unreal/asset-handle";
@@ -99,6 +100,7 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
         case "init": {
             try {
                 isETC2 = msg.isETC2;
+                await initializeFileStorage();
                 setServedAssets(msg.servedAssets);
                 if (msg.assetFiles) await selectAssetFiles(msg.assetFiles);
 
@@ -106,13 +108,14 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
                 post({ type: "ready" });
             } catch (e) {
                 console.error("[decode-worker] initialization failed:", e);
+                arrMessages.length = 0; // the client rejects all pending requests for this worker
                 post({ type: "initError", message: (e as Error)?.message ?? String(e) });
             }
             break;
         }
         case "decode": {
             try {
-                const { library } = await engine.decodeSectorTransfer(msg.sectorName, msg.settings, fromCache => post({ type: "sectorCache", requestId: msg.requestId, sectorName: msg.sectorName, fromCache }));
+                const library = await engine.decodeSectorTransfer(msg.sectorName, msg.settings, fromCache => post({ type: "sectorCache", requestId: msg.requestId, sectorName: msg.sectorName, fromCache }));
 
                 if (msg.flushAssets) await engine.flushStoredAssets();
 
@@ -335,6 +338,8 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
             try {
                 const buffer = await engine.decodeEffectTemplatesBinary(msg.settings, msg.classPaths, msg.soundPaths, msg.scriptClassPaths, msg.requiredSounds, msg.staticMeshPaths);
 
+                // World entry starts the map immediately. The idle sweep would run too late.
+                if (msg.releasePackages) engine.releaseDecodePackages(0);
                 post({ type: "decoded", requestId: msg.requestId, buffer }, [buffer]);
             } catch (e) {
                 console.error("[decode-worker] failed to decode effect templates:", e);
@@ -420,7 +425,8 @@ function isUrgentMessage(message: MainToWorkerMessage_T): boolean {
 }
 
 function queueMessage(message: MainToWorkerMessage_T): void {
-    const index = isUrgentMessage(message) ? arrMessages.findIndex(entry => !isUrgentMessage(entry)) : -1;
+    // A replacement worker may still be waiting for the asset lock before it starts init.
+    const index = isUrgentMessage(message) ? arrMessages.findIndex(entry => entry.type !== "init" && !isUrgentMessage(entry)) : -1;
 
     if (index < 0) arrMessages.push(message);
     else arrMessages.splice(index, 0, message);

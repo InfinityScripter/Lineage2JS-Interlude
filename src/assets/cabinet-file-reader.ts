@@ -1,3 +1,4 @@
+import { supportsFileStorage } from "../browser";
 import inflateCabinetBlock from "./cabinet-inflate";
 
 let tmpBlock = new Uint8Array(32768);
@@ -33,7 +34,7 @@ async function accessCabinetIndex(key: string, index: Float64Array = null): Prom
 }
 
 export async function storeCabinetIndex(key: string, index: Float64Array): Promise<void> {
-    if (!globalThis.isSecureContext || !navigator.storage?.getDirectory || !navigator.locks) return;
+    if (!supportsFileStorage || !navigator.locks) return;
 
     await accessCabinetIndex(key, index);
 }
@@ -59,7 +60,7 @@ export class CabinetFileReader {
 
     public async loadIndex(key: string): Promise<this> {
         if (!this.compressed) return this;
-        if (!globalThis.isSecureContext || !navigator.storage?.getDirectory || !navigator.locks) return null;
+        if (!supportsFileStorage || !navigator.locks) return null;
 
         this.index = await accessCabinetIndex(key);
         if (this.index) this.validateIndex();

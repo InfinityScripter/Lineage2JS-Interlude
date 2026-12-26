@@ -1,3 +1,4 @@
+import { supportsFileStorage, localCacheFull, handleLocalCacheError } from "../browser";
 import type { WebGLRenderer } from "three";
 
 type Variant_T = { parameters: Record<string, unknown>, vertex: string, fragment: string, time: number };
@@ -53,7 +54,7 @@ export class ProgramVariants {
     protected async load(): Promise<void> {
         const store: Store_T = { sources: {}, variants: {} };
 
-        if (globalThis.isSecureContext && navigator.storage?.getDirectory) {
+        if (supportsFileStorage) {
             const root = await navigator.storage.getDirectory();
             let text = "";
 
@@ -146,10 +147,10 @@ export class ProgramVariants {
             }
         }
 
-        if (this.saveTime === 0 || now < this.saveTime || this.isSaving || !globalThis.isSecureContext || !navigator.storage?.getDirectory) return;
+        if (this.saveTime === 0 || now < this.saveTime || this.isSaving || !supportsFileStorage || localCacheFull) return;
 
         this.saveTime = 0;
-        void this.save();
+        void this.save().catch(handleLocalCacheError);
     }
 
     protected restore(deadline: number, enhancedFog: boolean): void {

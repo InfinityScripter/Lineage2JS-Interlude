@@ -1,3 +1,4 @@
+import { preferences } from "../preferences";
 import { SystemMessageGroup_T } from "../assets/decode-worker/decode-protocol";
 import { Say2_T } from "../network/game-packets";
 import NCChatListBox from "./nc-chat-list-box";
@@ -7,6 +8,7 @@ import { DEFAULT_CHAT_FILTERS, type ChatFilter_T } from "./nc-chat-filter-wnd";
 import SysString_T from "./sys-string";
 import SystemMessage_T from "./system-message";
 import NWindowStyle from "./nwindow-style";
+import { isTouchMode } from "../touch/touch-mode";
 
 const TEX_BACK1 = "L2UI_CH3.ChatWnd.Chatting_Back1";
 const TEX_BACK2 = "L2UI_CH3.ChatWnd.Chatting_Back2";
@@ -64,11 +66,13 @@ export class NCChatWnd { // NCChatWnd (vtable 0x101acbc8): NCConsole 0x10062948 
     protected readonly optionButton: NDomButton_T;
     protected readonly messengerButton: NDomButton_T;
     protected readonly editBox: NDomEdit_T;
+    protected readonly sendButton: HTMLButtonElement;
+    public readonly inputExtension = isTouchMode() ? 24 : 0;
     protected selected = 0;
     protected height = MIN_HEIGHT;
     protected resizeDelta = 0;
     protected filters: ChatFilter_T[];
-    protected hidesCommander = localStorage.getItem("chatHidesCommander") === "true";
+    protected hidesCommander = preferences.getItem("chatHidesCommander") === "true";
     protected readonly tellTargets: string[] = [];
     protected tellTargetIndex = -1;
     protected isReplyMode = false;
@@ -86,7 +90,7 @@ export class NCChatWnd { // NCChatWnd (vtable 0x101acbc8): NCConsole 0x10062948 
 
     public constructor(protected readonly layer: NDomLayer, protected readonly filterWindow: HTMLElement) {
         const W = WIDTH, H = MIN_HEIGHT, manager = layer.getManager();
-        const saved = localStorage.getItem("chatFilters");
+        const saved = preferences.getItem("chatFilters");
 
         const arrSaved: Partial<ChatFilter_T>[] = saved === null ? [] : JSON.parse(saved);
 
@@ -130,7 +134,20 @@ export class NCChatWnd { // NCChatWnd (vtable 0x101acbc8): NCConsole 0x10062948 
         this.optionButton = layer.button(this.element, 5, 0, 15, 15, TEX_OPTION1, TEX_OPTION2, null, null, () => { if (this.onOptions) this.onOptions(this.selected); });
         this.messengerButton = layer.button(this.element, 5, 0, 15, 15, TEX_MSN1, TEX_MSN2, null, null, () => { if (this.onFriends) this.onFriends(); });
         this.messengerButton.setAttribute("aria-label", manager.getSysString(SysString_T.Friends));
-        this.editBox = layer.edit(this.element, 39, 0, 303, 16);
+        if (this.inputExtension) {
+            this.imeMode.hidden = true;
+            this.editBox = layer.edit(this.element, 23, 0, 232, 46);
+            this.editBox.input.enterKeyHint = "send";
+            this.editBox.input.setAttribute("aria-label", "Сообщение");
+            this.editBox.input.classList.add("touch-message");
+            this.sendButton = document.createElement("button");
+            this.sendButton.type = "button";
+            this.sendButton.className = "touch-send";
+            this.sendButton.textContent = "Отправить";
+            this.sendButton.addEventListener("mousedown", event => event.preventDefault()); // keep the input and keyboard up
+            this.sendButton.addEventListener("click", () => this.submit(this.editBox.getValue()));
+            this.element.appendChild(this.sendButton);
+        } else this.editBox = layer.edit(this.element, 39, 0, 303, 16);
         this.bindChatLength();
         this.editBox.input.addEventListener("keydown", event => {
             if (event.isComposing) return;
@@ -249,7 +266,7 @@ export class NCChatWnd { // NCChatWnd (vtable 0x101acbc8): NCConsole 0x10062948 
 
     public placeOnScreen(_screenWidth: number, screenHeight: number) {
         const owner = this.layer.getManager().getWindowOwner();
-        const saved = owner === null ? null : localStorage.getItem(`wnd:${owner}:${WINDOW_NAME}:height`);
+        const saved = owner === null ? null : preferences.getItem(`wnd:${owner}:${WINDOW_NAME}:height`);
         const height = saved === null ? MIN_HEIGHT : JSON.parse(saved);
 
         if (!Number.isInteger(height) || height < MIN_HEIGHT || height > MAX_HEIGHT || (height - MIN_HEIGHT) % RESIZE_STEP !== 0) throw new Error(`Invalid chat height.`);
@@ -270,11 +287,11 @@ export class NCChatWnd { // NCChatWnd (vtable 0x101acbc8): NCConsole 0x10062948 
     public getHidesCommander() { return this.hidesCommander; }
     public setHidesCommander(isHidden: boolean) {
         this.hidesCommander = isHidden;
-        localStorage.setItem("chatHidesCommander", String(isHidden));
+        preferences.setItem("chatHidesCommander", String(isHidden));
     }
     public setFilter(index: number, filter: ChatFilter_T) {
         this.filters[index] = { ...filter };
-        localStorage.setItem("chatFilters", JSON.stringify(this.filters));
+        preferences.setItem("chatFilters", JSON.stringify(this.filters));
     }
 
     public setSystemMessageFilters(damage: boolean, expendableItem: boolean) { this.systemMsgWndDamage = damage; this.systemMsgWndExpendableItem = expendableItem; }
@@ -287,6 +304,7 @@ export class NCChatWnd { // NCChatWnd (vtable 0x101acbc8): NCConsole 0x10062948 
     }
 
     public focusInput() { this.editBox.focus(); }
+    public blurInput() { this.editBox.input.blur(); }
     public startWhisper(name: string) {
         this.editBox.setValue(`"${name} `);
         this.editBox.focus();
@@ -531,7 +549,7 @@ export class NCChatWnd { // NCChatWnd (vtable 0x101acbc8): NCConsole 0x10062948 
         const owner = this.layer.getManager().getWindowOwner();
 
         if (save && owner !== null) {
-            localStorage.setItem(`wnd:${owner}:${WINDOW_NAME}:height`, JSON.stringify(this.height));
+            preferences.setItem(`wnd:${owner}:${WINDOW_NAME}:height`, JSON.stringify(this.height));
             this.layer.saveWindowPosition(this.element);
         }
     }
@@ -547,7 +565,8 @@ export class NCChatWnd { // NCChatWnd (vtable 0x101acbc8): NCConsole 0x10062948 
         layer.place(this.back4, 0, H - 64);
         layer.place(this.back1, 0, H - 46);
         layer.place(this.imeMode, 24, H - 20);
-        layer.place(this.editBox, 39, H - 22);
+        layer.place(this.editBox, this.sendButton ? 23 : 39, H - 22);
+        if (this.sendButton) layer.place(this.sendButton, 257, H - 22, 89, 46);
         layer.place(this.optionButton, 5, H - 20);
         layer.place(this.messengerButton, 5, H - 39);
         this.tabs.forEach((tab, index) => layer.place(tab, 23 + index * 64, H - 46));

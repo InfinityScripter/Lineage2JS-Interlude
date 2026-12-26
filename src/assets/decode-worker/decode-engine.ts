@@ -1,4 +1,4 @@
-import { getCacheVersion, hashSettings, isCacheEnabled } from "./cache-storage";
+import { getCacheVersion, hashSettings, isCacheEnabled, isCacheWritable } from "./cache-storage";
 import requestWebLock from "../web-lock";
 import { refreshSoundBlobUris } from "../sound-uris";
 import { DDSConstants } from "../unreal/dds/dds-constants";
@@ -14,7 +14,7 @@ import { convertDDSMaterialsToRGBA, dxt1ToRgba, dxt3ToRgba, dxt5ToRgba } from "@
 import PackageCache from "./package-cache";
 import { startLoadingStep } from "../../loading-profile";
 import buildDecodeLibrary from "./build-decode-library";
-import prepareLibraryForTransfer, { collectTransferables } from "./collect-transferables";
+import prepareLibraryForTransfer from "./collect-transferables";
 import * as DecodeCache from "./decode-cache";
 import { serializeLibrary, serializeLibraryBlob, openLibraryFile, hydrateLibraryFile, getLibraryChunkBlob, type SeekableLibrary_T } from "./library-serializer";
 import { dumpObjectClass, dumpObjectScriptProperties } from "@l2js/engine/script-dump-loader";
@@ -541,7 +541,7 @@ export class DecodeEngine {
     protected cacheWeaponGrpRows: Record<string, any>[] = null;
     protected cacheEtcItemGrpRows: Record<string, any>[] = null;
     protected cacheItemNameRows: Record<string, any>[] = null;
-    protected cacheNpcDefinitions: INpcDefinition[] = null;
+    protected cacheNpcDefinitions: Promise<INpcDefinition[]> = null;
     protected cacheSkillTables: Promise<SkillTables_T> = null;
     protected readonly cacheStoredAssets = new Map<string, StoredAssets_T>();
     protected cacheSoundPaths = new Map<string, SoundPath_T>();
@@ -735,7 +735,7 @@ export class DecodeEngine {
         return result;
     }
 
-    public async decodeSectorTransfer(sectorName: string, settings: LoadSettings_T, onCache?: (fromCache: boolean) => void): Promise<{ library: DecodeLibrary, buffers: ArrayBuffer[] }> {
+    public async decodeSectorTransfer(sectorName: string, settings: LoadSettings_T, onCache?: (fromCache: boolean) => void): Promise<DecodeLibrary> {
         this.setLoadSettings(settings);
         await this.sweepCache(settings);
         const cached = !(settings as any).isSkyLevel ? await DecodeCache.openCachedLibrary(sectorName, settings, (value, name, uuid) => this.prepareCachedPackageAsset(value, name, uuid)) : null;
@@ -748,23 +748,10 @@ export class DecodeEngine {
 
         const library = cached ? await this.hydrateSectorTransfer(cached) : (await this.decodeSectorCore(sectorName, settings, false, onCache)).library;
         const { transfer, fresh } = this.prepareTransfer(library);
-        const retained = new Set(this.cacheTextureBuffers.values());
 
-        for (const cached of this.cacheSoundPaths.values())
-            if (ArrayBuffer.isView(cached.sound.data)) retained.add(cached.sound.data.buffer as ArrayBuffer);
-
-        const buffers = new Set<ArrayBuffer>();
-
-        if (cached) {
-            for (const value of cached.values.values())
-                buffers.add(ArrayBuffer.isView(value) ? value.buffer as ArrayBuffer : value);
-            for (const buffer of cached.packageBuffers) buffers.add(buffer);
-        } else {
-            for (const buffer of collectTransferables(transfer, this.collectPackageBuffers(), SCRIPT_KEYS.map(key => transfer[key]))) buffers.add(buffer);
-        }
-
+        // The worker serializes its own copy. The engine can still reuse the source buffers.
         for (const [sent, id] of fresh) sent.add(id);
-        return { library: transfer, buffers: Array.from(buffers).filter(buffer => !retained.has(buffer)) };
+        return transfer;
     }
 
     protected prepareCachedPackageAsset(value: any, name: string, uuid: string): any {
@@ -1045,7 +1032,12 @@ export class DecodeEngine {
         const pkg = await this.usingDecodePackage(this.assetLoader.getPackage(packageName, "Texture"));
         await builder.preparePackageCache(pkg);
         const lowerName = objectName.toLowerCase();
-        const entry = pkg.exports.find(entry => objectName.includes(".") ? pkg.getObjectPath(entry).toLowerCase() === path.toLowerCase() : (entry.objectName as string).toLowerCase() === lowerName);
+        const qualified = objectName.includes(".");
+        const entry = pkg.exports.find(entry => {
+            const matches = qualified ? pkg.getObjectPath(entry).toLowerCase() === path.toLowerCase() : (entry.objectName as string).toLowerCase() === lowerName;
+            // A group can share its short name with the shader it contains.
+            return matches && pkg.getPackageName(entry.idClass) !== "Package";
+        });
 
         if (!entry) throw new Error(`Material '${objectName}' not found in '${packageName}'.`);
 
@@ -1605,7 +1597,8 @@ export class DecodeEngine {
         const bundleName = getNpcBundleName(packageName);
         let bundle = this.cacheNpcBundles.get(bundleName);
 
-        if (bundle) {
+        // An in-memory bundle can contain just the actors seen so far. A prebuild needs the full package.
+        if (bundle && (npcId !== null || bundle.seekable)) {
             if (npcId !== null && !(bundle.library as any).npcBundle.actors[npcId]) await this.extendNpcBundle(bundle, bundleName, npcId, settings);
             return bundle;
         }
@@ -1614,8 +1607,10 @@ export class DecodeEngine {
 
         if (seekable) {
             bundle = { library: seekable.library as DecodeLibrary, seekable };
+        } else if (npcId !== null) {
+            bundle = { library: await this.buildNpcBundle(settings, bundleName, npcId) };
         } else {
-            const library = await this.buildNpcBundle(settings, bundleName, npcId);
+            const library = await this.buildNpcBundle(settings, bundleName);
 
             await DecodeCache.storeCachedLibraryDurable(bundleName, settings, library);
 
@@ -2113,8 +2108,13 @@ export class DecodeEngine {
         return library;
     }
 
-    protected async decodeSkillTables(): Promise<SkillTables_T> {
-        if (!this.cacheSkillTables) this.cacheSkillTables = this.loadSkillTables();
+    protected decodeSkillTables(): Promise<SkillTables_T> {
+        if (!this.cacheSkillTables) {
+            this.cacheSkillTables = this.loadSkillTables().catch(error => {
+                this.cacheSkillTables = null;
+                throw error;
+            });
+        }
 
         return this.cacheSkillTables;
     }
@@ -2777,7 +2777,9 @@ export class DecodeEngine {
 
     public async flushStoredAssets(): Promise<void> {
         for (const [name, bundle] of this.cacheStoredAssets) {
-            if (!bundle.dirty) continue;
+            // Keep decoded appearances available in memory even when the device
+            // cannot save them. Serializing each growing bundle would duplicate it.
+            if (!bundle.dirty || !isCacheWritable(bundle.settings)) continue;
 
             const entries: StoredAssets_T["entries"] = {};
 
@@ -2786,7 +2788,7 @@ export class DecodeEngine {
 
             await DecodeCache.storeCachedLibraryDurable(name, bundle.settings, { entries }, bundle.seekable);
 
-            const seekable = await DecodeCache.openCachedLibrary(name, bundle.settings);
+            const seekable = isCacheWritable(bundle.settings) ? await DecodeCache.openCachedLibrary(name, bundle.settings) : null;
 
             if (seekable) {
                 bundle.entries = seekable.library.entries;
@@ -3910,10 +3912,15 @@ export class DecodeEngine {
         return this.decodeNpcDefinitions(settings);
     }
 
-    protected async decodeNpcDefinitions(settings: LoadSettings_T): Promise<INpcDefinition[]> {
+    protected decodeNpcDefinitions(settings: LoadSettings_T): Promise<INpcDefinition[]> {
         if (!this.cacheNpcDefinitions) {
-            const library = await this.getStoredAssets("npc_runtime", "definitions", settings, async () => Object.assign(new DecodeLibrary(), { npcDefinitions: await this.loadNpcDefinitions() })) as DecodeLibrary & { npcDefinitions: INpcDefinition[] };
-            this.cacheNpcDefinitions = library.npcDefinitions;
+            // A whole town can request these tables before the first actor arrives.
+            this.cacheNpcDefinitions = this.getStoredAssets("npc_runtime", "definitions", settings, async () =>
+                Object.assign(new DecodeLibrary(), { npcDefinitions: await this.loadNpcDefinitions() })
+            ).then(library => (library as DecodeLibrary & { npcDefinitions: INpcDefinition[] }).npcDefinitions).catch(error => {
+                this.cacheNpcDefinitions = null;
+                throw error;
+            });
         }
 
         return this.cacheNpcDefinitions;
@@ -4001,7 +4008,7 @@ export class DecodeEngine {
             if (!skillAttacksByNpcId.has(npcId)) skillAttacksByNpcId.set(npcId, attacks);
         }
 
-        return groups.datarows.map(row => ({
+        return groups.datarows.map((row): INpcDefinition => ({
             id: row.tag as number,
             name: namesById.get(row.tag as number) || "",
             className: row.class as string,

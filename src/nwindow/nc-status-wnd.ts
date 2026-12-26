@@ -1,3 +1,4 @@
+import { preferences } from "../preferences";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import type NDomLayer from "./ndom";
 import NWindowStyle from "./nwindow-style";
@@ -61,7 +62,7 @@ export abstract class NCStatusWnd {
 
     protected restoreWidth() {
         const owner = this.layer.getManager().getWindowOwner();
-        const saved = owner === null ? null : localStorage.getItem(`wnd:${owner}:${this.windowName}:width`);
+        const saved = owner === null ? null : preferences.getItem(`wnd:${owner}:${this.windowName}:width`);
         const width = saved === null ? MIN_WIDTH : JSON.parse(saved);
 
         if (!Number.isInteger(width) || width < MIN_WIDTH || width > MAX_WIDTH) throw new Error(`Invalid status width.`);
@@ -79,7 +80,7 @@ export abstract class NCStatusWnd {
         const owner = this.layer.getManager().getWindowOwner();
 
         if (save && change !== 0 && owner !== null) {
-            localStorage.setItem(`wnd:${owner}:${this.windowName}:width`, JSON.stringify(this.width));
+            preferences.setItem(`wnd:${owner}:${this.windowName}:width`, JSON.stringify(this.width));
             this.layer.saveWindowPosition(this.element);
         }
     }

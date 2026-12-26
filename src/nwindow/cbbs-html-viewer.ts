@@ -36,6 +36,11 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
 
     public resetBoardFragments() { this.arrBoardCounts.fill(0); }
 
+    public waitForBoard() {
+        this.boardTimerElapsed = 0;
+        this.boardPending = true;
+    }
+
     public dispatchCommand(target: string): number { return super.dispatch(target); }
 
     public dispatch(target: string): number {
@@ -44,7 +49,7 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
         this.resetBoardFragments();
         const result = super.dispatch(target);
 
-        if (result === 1) this.boardPending = true;
+        if (result === 1) this.waitForBoard();
         return result;
     }
 

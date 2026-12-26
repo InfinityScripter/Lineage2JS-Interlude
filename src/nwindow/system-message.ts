@@ -221,6 +221,7 @@ export enum SystemMessage_T {
     AugmentationSuccessful = 1962,
     SelectAugmentationRemoval = 1963,
     AugmentationRemoved = 1965,
+    ServerText = 1983,
     PressAugmentToBegin = 1984,
 }
 

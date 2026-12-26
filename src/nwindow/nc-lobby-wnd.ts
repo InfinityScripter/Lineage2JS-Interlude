@@ -1,5 +1,5 @@
 import EXPERIENCE_TABLE from "../game/experience";
-import { hasTouchLayout } from "../touch/touch-mode";
+import { hasTouchLayout, isTouchMode } from "../touch/touch-mode";
 import NCComboBox from "./nc-combo-box";
 import { DigitFont_T, FontType_T } from "./nwindow-canvas";
 import type { NDomLayer, NDomButton_T } from "./ndom";
@@ -149,7 +149,8 @@ export class NCLobbyStartWnd { // NCLobbyStartWnd OnCreate 0x1009b3a0, OnPaint 0
         this.element.style.pointerEvents = "auto";
 
         layer.tile(this.element, 0, 0, 140, 49, 0, 0, 140, 49, TEX_START_BACK);
-        this.startButton = layer.button(this.element, 13, 10, 116, 31, TEX_BIGBUTTON2, TEX_BIGBUTTON2_DOWN, null, layer.getManager().getSysString(SysString_T.StartGame), onStart);
+        const touch = isTouchMode();
+        this.startButton = layer.button(this.element, 13, touch ? 6 : 10, 116, touch ? 36 : 31, TEX_BIGBUTTON2, TEX_BIGBUTTON2_DOWN, null, layer.getManager().getSysString(SysString_T.StartGame), onStart);
         this.startButton.setEnabled(false);
     }
 }
@@ -167,9 +168,10 @@ export class NCLobbyFunctionWnd { // NCLobbyFunctionWnd OnCreate 0x1009ada0, OnP
         this.element.style.pointerEvents = "auto";
 
         layer.tile(this.element, 0, 0, 120, 138, 0, 0, 120, 138, TEX_MENU_BACK);
-        this.createButton = layer.button(this.element, 13, 20, 96, 23, TEX_BIGBUTTON, TEX_BIGBUTTON_DOWN, null, manager.getSysString(SysString_T.CreateCharacterButton), onCreate);
-        this.deleteButton = layer.button(this.element, 13, 45, 96, 23, TEX_BIGBUTTON, TEX_BIGBUTTON_DOWN, null, manager.getSysString(SysString_T.DeleteCharacter), onDelete);
-        this.reloginButton = layer.button(this.element, 13, 95, 96, 23, TEX_BIGBUTTON, TEX_BIGBUTTON_DOWN, null, manager.getSysString(SysString_T.ReLogin), onRelogin);
+        const touch = isTouchMode();
+        this.createButton = layer.button(this.element, 13, touch ? 9 : 20, 96, touch ? 36 : 23, TEX_BIGBUTTON, TEX_BIGBUTTON_DOWN, null, manager.getSysString(SysString_T.CreateCharacterButton), onCreate);
+        this.deleteButton = layer.button(this.element, 13, touch ? 49 : 45, 96, touch ? 36 : 23, TEX_BIGBUTTON, TEX_BIGBUTTON_DOWN, null, manager.getSysString(SysString_T.DeleteCharacter), onDelete);
+        this.reloginButton = layer.button(this.element, 13, touch ? 93 : 95, 96, touch ? 36 : 23, TEX_BIGBUTTON, TEX_BIGBUTTON_DOWN, null, manager.getSysString(SysString_T.ReLogin), onRelogin);
         this.deleteButton.setEnabled(false);
     }
 }
@@ -205,13 +207,16 @@ export class NCLobbyWnd { // NCLobbyWnd OnCreate 0x1009cff0, OnPaint 0x1009c7e0:
         this.functionWnd = new NCLobbyFunctionWnd(layer, this.element, () => this.newCharacter(), () => this.delCharacter(), () => { if (this.onRelogin) this.onRelogin(); });
 
         this.pawnSelect.combo.onChange = index => this.pick(index);
+        this.pawnSelect.element.classList.add("ndom-characters");
+        this.functionWnd.element.classList.add("ndom-lobby-menu");
+        this.startWnd.element.classList.add("ndom-lobby-menu");
     }
 
     public placeOnScreen(screenWidth: number, screenHeight: number) { // NCWnd::MoveChildWindow 0x100351d0: Start anchored bottom-centre (0,-10), menu bottom-right (-34,-10).
         const width = screenWidth, height = screenHeight - BOTTOM_STRIP;
 
         this.layer.place(this.element, 0, 0, width, height);
-        this.layer.place(this.startWnd.element, hasTouchLayout() ? width - 120 - 34 - 140 - 10 : Math.trunc(width / 2 - 140 / 2), height - 49 - 10); // a small screen shows the character closer to the bottom
+        this.layer.place(this.startWnd.element, hasTouchLayout() ? width - 34 - 140 - this.layer.toUI(160) : Math.trunc(width / 2 - 140 / 2), height - 49 - 10);
         this.layer.place(this.functionWnd.element, width - 120 - 34, height - 138 - 10);
     }
 

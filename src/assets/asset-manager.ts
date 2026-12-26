@@ -1,3 +1,4 @@
+import { preferences } from "../preferences";
 import { isTouchMode } from "../touch/touch-mode";
 import DecodeLibrary, { mergeLibraryScripts } from "@l2js/engine/decode-library";
 import loginServer from "../network/login-server";
@@ -87,7 +88,7 @@ const tmpCameraMovement = new Vector3();
 
 type PendingStaticMeshBuild_T = { sector: SectorObject, library: DecodeLibrary, steps: Generator<void, void> };
 type BuildSteps_T = { steps: Generator<void, unknown>, resolve: (value: any) => void, reject: (error: unknown) => void };
-export type LobbyPictures_T = { login: string, select: string, camera: { position: [number, number, number], quaternion: [number, number, number, number] } };
+export type LobbyPictures_T = { login: string, select: string, camera?: { position: [number, number, number], quaternion: [number, number, number, number] } };
 export type AssetList_T = { supported: Record<string, string>, unsupported: string[] };
 
 type StartupStage_T = "settings" | "character data" | "environment" | "music" | "player model" | "player scripts" | "effects" | "sky" | "game text";
@@ -310,7 +311,6 @@ export class AssetManager implements IEngineComponent<GameManager> {
     protected readonly pendingBuildSteps: BuildSteps_T[] = [];
     protected readonly cacheCharacterSoundsAndEffects = new Map<string, CachedLibrary_T>();
     protected readonly cacheCharacterLibraries = new Map<string, CachedLibrary_T>();
-    protected readonly cacheCharacterScripts = new Map<string, Promise<DecodeLibrary>>();
     protected readonly cacheNpcs = new Map<string | number, Promise<INpcDefinition>>();
     protected readonly cacheScriptLocalizations = new Map<string, Promise<LocalizationProperty_T[]>>();
     protected readonly decodeWorkerPoolSize: number;
@@ -326,7 +326,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     public constructor(loadSettings: LoadSettings_T, assetList: AssetList_T) {
         this.loadSettings = loadSettings;
         this.decodeWorkerPoolSize = loadSettings.decodeWorkerPoolSize ?? 3;
-        this.maxConcurrentDecodes = 2;
+        this.maxConcurrentDecodes = isTouchMode() ? 1 : 2;
 
         for (const path of Object.keys(assetList.supported)) {
             if (!path.endsWith(".unr")) continue;
@@ -351,7 +351,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     }
 
     public getAreaLoadProgress(renderManager: RenderManager, position: THREE.Vector3, fogPreset?: number) {
-        const progress = { total: 0, decoded: 0, built: 0, ready: 0, building: 0 };
+        const progress = { total: 0, decoded: 0, built: 0, ready: 0, building: 0, failedCenter: null as string | null };
         const renderDistance = this.getRenderDistance(renderManager, fogPreset);
         const [sx, sy] = renderManager.getSectorId(position), ring = Math.ceil(renderDistance / SECTOR_WORLD_SIZE);
 
@@ -368,7 +368,11 @@ export class AssetManager implements IEngineComponent<GameManager> {
 
                 if (!isWarm && this.decodeWorker.isBuildingSector(`${x}_${y}`)) progress.building++;
 
-                if (!sector) continue;
+                if (!sector) {
+                    const id = `${x}_${y}`;
+                    if (isCenter && this.failedSectors.has(id) && !this.inFlightSectors.has(id)) progress.failedCenter = id;
+                    continue;
+                }
                 progress.decoded++;
                 if (!sector.staticMeshGroup) continue;
                 progress.built++;
@@ -397,12 +401,46 @@ export class AssetManager implements IEngineComponent<GameManager> {
         this.decodeWorker.waitFrame = () => this.isStreaming && this.gameManager.getCurrentTime() > 0 ? this.waitFrameBudget() : null;
     }
 
-    /** Pictures of the login and character screens made on a computer: a phone has no memory for the 3D scene. Null when the page server has none. */
-    protected async loadLobbyPictures(): Promise<LobbyPictures_T | null> {
+    /** A public client has no prepared scene. Reuse the site's backdrop, or draw a small local one offline. */
+    protected async mobileBackdrop(): Promise<LobbyPictures_T> {
+        const canvas = document.createElement("canvas");
+        canvas.width = 1024;
+        canvas.height = 512;
+        const ctx = canvas.getContext("2d");
+        const background = document.querySelector<HTMLMetaElement>('meta[name="lobby-background"]')?.content;
+        if (background && new URL(background, location.href).origin === location.origin) {
+            const image = new Image();
+            image.src = background;
+            let timeout: number;
+            try {
+                // Removing src alone can leave decode() pending on a stalled connection.
+                await Promise.race([image.decode(), new Promise<never>((_, reject) => {
+                    timeout = window.setTimeout(() => reject(new Error("Lobby background timed out.")), 2500);
+                })]);
+                const scale = Math.max(canvas.width / image.width, canvas.height / image.height);
+                ctx.drawImage(image, (canvas.width - image.width * scale) / 2, (canvas.height - image.height * scale) / 2, image.width * scale, image.height * scale);
+            } catch (error) {
+                image.removeAttribute("src");
+                console.warn("Could not load lobby background", error);
+            } finally {
+                clearTimeout(timeout);
+            }
+        }
+        const shade = ctx.createRadialGradient(512, 214, 0, 512, 214, 555);
+        shade.addColorStop(0, "rgba(133, 153, 135, 0.35)");
+        shade.addColorStop(0.56, "rgba(22, 44, 44, 0.67)");
+        shade.addColorStop(1, "#080f15");
+        ctx.fillStyle = shade;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const url = canvas.toDataURL("image/jpeg", 0.88);
+        return { login: url, select: url };
+    }
+
+    protected async loadLobbyPictures(): Promise<LobbyPictures_T> {
         const read = (name: string) => findCacheFile(this.loadSettings, async dir => (await dir.getFileHandle(name)).getFile());
         const [login, select, camera] = await Promise.all([read("lobby-login.jpg"), read("lobby-select.jpg"), read("lobby-select.json")]);
 
-        if (!login || !select || !camera) return null;
+        if (!login || !select || !camera) return this.mobileBackdrop();
 
         const [loginUrl, selectUrl] = await Promise.all([login, select].map(async file => URL.createObjectURL(new Blob([await file.arrayBuffer()], { type: "image/jpeg" }))));
 
@@ -421,7 +459,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     protected async loadPlayerController(clientConfigLoad: Promise<ClientConfig_T>): Promise<PlayerController> {
         const [library, config] = await Promise.all([this.decodeWorker.decodeEffectTemplates(this.loadSettings, [], [], [PLAYER_CONTROLLER_CLASS]), clientConfigLoad]);
 
-        const scriptConfig = new ConfigCache(config.scriptConfig, "l2.ini", "user.ini", localStorage, `unrealConfig:${getAssetSourceId()}`);
+        const scriptConfig = new ConfigCache(config.scriptConfig, "l2.ini", "user.ini", preferences, `unrealConfig:${getAssetSourceId()}`);
 
         UnScriptVM.setConfig(scriptConfig);
         this.getParent().getComponent("input").initBindings(scriptConfig);
@@ -443,7 +481,8 @@ export class AssetManager implements IEngineComponent<GameManager> {
             this.loadSettings,
             [...LANDMARK_EFFECTS, ...UNDERWATER_EFFECTS, ...SOCIAL_EFFECTS, ...APPENDIX_EFFECTS, ...CUBIC_EFFECTS, ...ABNORMAL_EFFECTS, RACE_WINNER_EFFECT, "LineageEffect.e_u056_a", "LineageEffect.e_u056_b", "LineageEffect.e_u088_a", "LineageEffect.e_u088_b", "LineageEffect.e_u091_aura", "LineageEffect.e_u061_bubble", "LineageEffect.e_u061_breath"],
             [controller.getUnderWaterLoopSound()],
-            [...SOCIAL_EFFECTS, ...APPENDIX_EFFECTS, ...CUBIC_EFFECTS, ...ABNORMAL_EFFECTS, RACE_WINNER_EFFECT, "LineageEffect.e_u091_aura"]
+            [...SOCIAL_EFFECTS, ...APPENDIX_EFFECTS, ...CUBIC_EFFECTS, ...ABNORMAL_EFFECTS, RACE_WINNER_EFFECT, "LineageEffect.e_u091_aura"],
+            { releasePackages: !!loginServer && isTouchMode() }
         );
     }
 
@@ -663,7 +702,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     }
 
     protected async decodeSound(path: string, required: boolean): Promise<string> {
-        const library = await this.decodeWorker.decodeEffectTemplates(this.loadSettings, [], [path], [], required);
+        const library = await this.decodeWorker.decodeEffectTemplates(this.loadSettings, [], [path], [], { requiredSounds: required });
 
         if (library.sounds[path] === null) return null;
         const sound = library.soundBlobCache.get(library.sounds[path]);
@@ -674,7 +713,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     }
 
     public async loadStaticMeshes(paths: string[]) {
-        const library = await this.decodeWorker.decodeEffectTemplates(this.loadSettings, [], [], [], true, paths);
+        const library = await this.decodeWorker.decodeEffectTemplates(this.loadSettings, [], [], [], { staticMeshPaths: paths });
         return library.leafActors.flat().map(info => () => decodeSpawnableStaticMesh(library, info as any));
     }
 
@@ -862,15 +901,16 @@ export class AssetManager implements IEngineComponent<GameManager> {
             this.loadSettings.rgbaTextures !== false
         ]);
 
-        const library = copyPawnLibrary(await loadCachedLibrary(this.cacheCharacterLibraries, key, () => this.decodeWorker.decodeCharacter(this.loadSettings, charIndex, faceVariant, hairVariant, hairColour, armor, equipment, includeSoundsAndEffects)));
+        // On a cache miss the full bundle includes every outfit of this body type.
+        // Phones only need the worn parts. Their sounds and effects are loaded below.
+        const fullBundle = includeSoundsAndEffects && !isTouchMode();
+        const library = copyPawnLibrary(await loadCachedLibrary(this.cacheCharacterLibraries, key, () => this.decodeWorker.decodeCharacter(this.loadSettings, charIndex, faceVariant, hairVariant, hairColour, armor, equipment, fullBundle)));
         if (includeSoundsAndEffects && !library.pawnSounds) await this.loadCharacterSoundsAndEffects(library, charIndex, armor, equipment);
         return library;
     }
 
     protected async getCharacterScript(classPath: string): Promise<DecodeLibrary> {
-        if (!this.cacheCharacterScripts.has(classPath)) this.cacheCharacterScripts.set(classPath, this.decodeWorker.decodeScriptClass(this.loadSettings, classPath));
-
-        return copyPawnLibrary(await this.cacheCharacterScripts.get(classPath));
+        return copyPawnLibrary(await this.decodeWorker.decodeScriptClass(this.loadSettings, classPath));
     }
 
     public async castPlayerSkill(renderManager: RenderManager, id: number, level: number, target: BaseActor, previewRange?: number): Promise<void> {
@@ -963,8 +1003,13 @@ export class AssetManager implements IEngineComponent<GameManager> {
         const { id, level } = record;
         const key = record.visualEffect.toLowerCase() === "none" ? JSON.stringify([id, record.name, record.castStyle === 0]) : record.visualEffect.toLowerCase();
 
-        if (urgent || !this.cacheSkillVisuals.has(key))
-            this.cacheSkillVisuals.set(key, this.decodeWorker.decodeSkill(this.loadSettings, id, level, urgent, Object.assign({}, record, { visual: null, assets: undefined })));
+        if (urgent || !this.cacheSkillVisuals.has(key)) {
+            const request = this.decodeWorker.decodeSkill(this.loadSettings, id, level, urgent, Object.assign({}, record, { visual: null, assets: undefined }));
+            this.cacheSkillVisuals.set(key, request);
+            request.catch(() => {
+                if (this.cacheSkillVisuals.get(key) === request) this.cacheSkillVisuals.delete(key);
+            });
+        }
 
         const library = await this.cacheSkillVisuals.get(key), prepared = library.npcSkillAttacks[0];
 
@@ -1117,9 +1162,15 @@ export class AssetManager implements IEngineComponent<GameManager> {
     }
 
     public resolveNpc(selector: string | number): Promise<INpcDefinition> {
-        if (!this.cacheNpcs.has(selector)) this.cacheNpcs.set(selector, this.decodeWorker.resolveNpc(selector, this.loadSettings));
+        const cached = this.cacheNpcs.get(selector);
+        if (cached) return cached;
 
-        return this.cacheNpcs.get(selector);
+        const request: Promise<INpcDefinition> = this.decodeWorker.resolveNpc(selector, this.loadSettings).catch(error => {
+            if (this.cacheNpcs.get(selector) === request) this.cacheNpcs.delete(selector);
+            throw error;
+        });
+        this.cacheNpcs.set(selector, request);
+        return request;
     }
 
     public createScriptActor(vm: UnScriptVM, classId: string, outer: ScriptHost_T, template: ScriptHost_T = null): Actor {
@@ -1316,6 +1367,8 @@ export class AssetManager implements IEngineComponent<GameManager> {
 
     public getStreaming() { return this.isStreaming; }
 
+    public retrySector(sectorIdx: string) { this.failedSectors.delete(sectorIdx); }
+
     public setStreaming(renderManager: RenderManager, isStreaming: boolean) {
         if (this.isStreaming !== isStreaming) this.streamingGeneration++;
         this.isStreaming = isStreaming;
@@ -1324,6 +1377,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
         if (isStreaming) return;
 
         this.requiredSectors.clear();
+        this.failedSectors.clear();
         this.l2SeamlessMaps.clear();
         this.decodeWorker?.setActiveSector(null);
         this.decodeWorker?.cancelQueuedSectors();
@@ -1336,32 +1390,48 @@ export class AssetManager implements IEngineComponent<GameManager> {
     }
 
     public unloadAlwaysLoaded(renderManager: RenderManager, sectorName: string, sector: SectorObject) {
+        if (sector.index && renderManager.getSectorByCoords(sector.index.x, sector.index.y) !== sector) return;
+
+        if (this.retiredSectors.get(sectorName)?.sector === sector) this.retiredSectors.delete(sectorName);
+        this.dropPendingBuild(sector);
         renderManager.removeSector(sector);
         renderManager.disposeSector(sector);
         this.decodeWorker.freeSector(sectorName);
     }
 
-    public async setAlwaysLoaded(renderManager: RenderManager, sectorName: string, gridIndex: [number, number] = null): Promise<SectorObject> {
+    public async setAlwaysLoaded(renderManager: RenderManager, sectorName: string, gridIndex: [number, number] = null, isCurrent?: () => boolean): Promise<SectorObject | null> {
         const request = ++this.nextSectorRequest;
         const startup = sectorName === "lobby" ? this.startupLevelLibrary : null;
         this.inFlightSectors.set(sectorName, request);
+        let sector: SectorObject = null;
 
         try {
             const decodeLibrary = await (startup || this.decodeWorker.decodeSector(sectorName, this.loadSettings, this.gameManager.getComponent("network").isWorldLoading()));
+
+            // A new login can request the same coordinates before the old worker returns.
+            if (this.inFlightSectors.get(sectorName) !== request) return null;
+            if (isCurrent && !isCurrent()) {
+                this.decodeWorker.freeSector(sectorName);
+                return null;
+            }
 
             decodeLibrary.anisotropy = this.glCapabilities.getMaxAnisotropy();
             (decodeLibrary as any).preferCompressedTextures = this.preferCompressedTextures;
 
             if (gridIndex) decodeLibrary.sector = gridIndex;
 
-            const sector = decodePackage(decodeLibrary, this.gameManager.getComponent("script"));
+            sector = decodePackage(decodeLibrary, this.gameManager.getComponent("script"));
             this.setSectorScriptRuntime(renderManager, decodeLibrary, sector);
 
             sector.neverUnload = true;
 
             renderManager.addSector(sector);
+            this.failedSectors.delete(sectorName);
 
             return sector;
+        } catch (error) {
+            if (sector) this.unloadAlwaysLoaded(renderManager, sectorName, sector);
+            throw error;
         } finally {
             if (startup && startup === this.startupLevelLibrary) this.startupLevelLibrary = null;
             if (this.inFlightSectors.get(sectorName) === request) this.inFlightSectors.delete(sectorName);
@@ -1450,6 +1520,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     protected async loadSector(renderManager: RenderManager, sectorIdx: string, request: number, generation: number): Promise<void> {
         const network = this.gameManager.getComponent("network");
 
+        let sector: SectorObject = null;
         try {
             if (network.movement.getPendingTeleportPosition() && await hasCachedLibrary(sectorIdx, this.loadSettings)) {
                 while (network.movement.getPendingTeleportPosition()) await network.waitNextTick();
@@ -1473,7 +1544,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
             decodeLibrary.anisotropy = this.glCapabilities.getMaxAnisotropy();
             (decodeLibrary as any).preferCompressedTextures = this.preferCompressedTextures;
 
-            const sector = await this.runBuildSteps(decodeSectorCoreSteps(decodeLibrary, this.gameManager.getComponent("script")));
+            sector = await this.runBuildSteps(decodeSectorCoreSteps(decodeLibrary, this.gameManager.getComponent("script")));
 
             await this.runBuildSteps(this.stepSectorScriptRuntime(renderManager, decodeLibrary, sector));
             await this.runBuildSteps(renderManager.prepareSector(sector, sector));
@@ -1492,6 +1563,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
             this.failedSectors.delete(sectorIdx);
             await this.runBuildSteps(steps);
         } catch (e) {
+            if (sector) this.unloadAlwaysLoaded(renderManager, sectorIdx, sector);
             if (e.name === "AbortError") return;
 
             console.error(`Failed to decode sector '${sectorIdx}':`, e);
@@ -1592,6 +1664,10 @@ export class AssetManager implements IEngineComponent<GameManager> {
         const job = jobIndex < 0 ? null : this.pendingStaticMeshBuilds[jobIndex];
 
         if (!job) return;
+        if (renderManager.getSectorByCoords(job.sector.index.x, job.sector.index.y) !== job.sector) {
+            this.pendingStaticMeshBuilds.splice(jobIndex, 1);
+            return;
+        }
 
         try {
             if (!job.steps) job.steps = this.stepStaticMeshBuild(renderManager, job.library, job.sector);
@@ -1605,7 +1681,10 @@ export class AssetManager implements IEngineComponent<GameManager> {
 
             this.pendingStaticMeshBuilds.splice(jobIndex, 1);
         } catch (e) {
-            this.pendingStaticMeshBuilds.splice(jobIndex, 1);
+            // The core was already registered. Leaving it resident blocks all retries.
+            const id = `${job.sector.index.x}_${job.sector.index.y}`;
+            this.failedSectors.set(id, performance.now() + FAILED_SECTOR_RETRY_MS);
+            this.unloadAlwaysLoaded(renderManager, id, job.sector);
             console.error(`Failed to build static meshes for sector '${job.sector.name}':`, e);
         }
     }

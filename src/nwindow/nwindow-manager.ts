@@ -1,3 +1,4 @@
+import { preferences } from "../preferences";
 import "../../style/nwindow.scss";
 import "../../style/touch.scss";
 import NWindowCanvas from "./nwindow-canvas";
@@ -225,7 +226,7 @@ export class NWindowManager {
     public loadWindowPosition(name: string, width: number, height: number): [number, number] { // NWindow 0x10073480 reads posX/posY per window from WindowsInfo.ini.
         if (this.windowOwner === null) return null;
 
-        const value = localStorage.getItem(`wnd:${this.windowOwner}:${name}`);
+        const value = preferences.getItem(`wnd:${this.windowOwner}:${name}`);
 
         if (value === null) return null;
 
@@ -236,7 +237,7 @@ export class NWindowManager {
         return [Math.max(0, Math.min(this.canvas.width - width, x)), Math.max(0, Math.min(this.canvas.height - height, y))];
     }
 
-    public saveWindowPosition(name: string, x: number, y: number) { if (this.windowOwner !== null) localStorage.setItem(`wnd:${this.windowOwner}:${name}`, JSON.stringify([x, y])); } // NWindow 0x100732c0 writes posX/posY to WindowsInfo.ini.
+    public saveWindowPosition(name: string, x: number, y: number) { if (this.windowOwner !== null) preferences.setItem(`wnd:${this.windowOwner}:${name}`, JSON.stringify([x, y])); } // NWindow 0x100732c0 writes posX/posY to WindowsInfo.ini.
 
     public resetWindowPositions() {
         this.dockedWindows.clear();
@@ -245,8 +246,8 @@ export class NWindowManager {
 
         const prefix = `wnd:${this.windowOwner}:`;
 
-        for (const key of Object.keys(localStorage))
-            if (key.startsWith(prefix)) localStorage.removeItem(key);
+        for (const key of preferences.keys())
+            if (key.startsWith(prefix)) preferences.removeItem(key);
     }
 
     public getWindowOwner() { return this.windowOwner; }

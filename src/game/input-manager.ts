@@ -31,6 +31,8 @@ import InputBindings, { parseInputCommand, parseInputNumber, parseInputToken } f
 import type { InputCommandExecutor_T } from "./input-bindings";
 import type ConfigCache from "../ue-script/config-cache";
 import { isReplayCameraInput } from "../network/l2-replay-input";
+import { ActionType_T } from "../network/command-parser";
+import { WaitType_T } from "../network/game-packets";
 
 const CLICK_MAX_MOVEMENT_SQ = 16;
 const CAMERA_ASSIST_LIMIT = Math.PI * 0.75; // running towards the camera does not turn it
@@ -199,6 +201,7 @@ export class InputManager implements IEngineComponent<GameManager> {
     protected readonly mousePosition = new Vector2();
     protected isMouseInViewport = false;
     protected lastJoystickTime = 0;
+    protected requestedStand = false;
     protected readonly isTouch = isTouchMode();
     protected cameraAssist = 0;
     protected cameraGoal: { actor: Object3D, until: number } = null;
@@ -913,6 +916,7 @@ export class InputManager implements IEngineComponent<GameManager> {
         if (!controller || controller.joystickYaw === null && yaw === null) return;
 
         controller.joystickYaw = yaw;
+        if (yaw === null) this.requestedStand = false;
         if (yaw === null && this.manGame.getComponent("network").isInWorld()) this.applyKeyboardDirection(KeyboardMoveDirection_T.Forward, EInputAction_T.IST_Release, 1);
     }
 
@@ -920,6 +924,19 @@ export class InputManager implements IEngineComponent<GameManager> {
         const controller = this.manGame.getComponent("asset").playerController, properties = controller.scriptProperties, now = performance.now();
 
         if (controller.joystickYaw === null || now - this.lastJoystickTime < JOYSTICK_INTERVAL_MS) return;
+
+        const network = this.manGame.getComponent("network"), user = network.actors.objects.get(network.actors.userId);
+        if (!user || !network.isInWorld() || user.isDead || now < user.postureBusyUntil) return;
+        if (user.waitType === WaitType_T.WT_SITTING) {
+            // A second tap during the sit animation is ignored by the server.
+            // Only a player still holding the stick may ask to stand. Never queue a toggle after release.
+            if (!this.requestedStand && !user.privateStoreType && !user.chairStaticObjectId && !user.fishing && !network.isPlayingReplay()) {
+                this.requestedStand = true;
+                network.useAction(ActionType_T.sitstand);
+            }
+            return;
+        }
+        if (user.waitType !== WaitType_T.WT_STANDING) return;
 
         const yaw = (properties.get("Rotation") as Vector3Arr)[1] + controller.joystickYaw, turn = (yaw - (properties.get("KeyboardMovingDir") as number)) << 16 >> 16;
 

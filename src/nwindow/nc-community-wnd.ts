@@ -151,7 +151,7 @@ export class NCCommunityWnd {
             this.selectTab(0);
             this.hide();
             manager.playWindowSound();
-            this.viewer.boardPending = true;
+            this.viewer.waitForBoard();
         }
     }
 

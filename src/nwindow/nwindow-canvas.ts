@@ -1,5 +1,6 @@
 import type AssetManager from "../assets/asset-manager";
 import fetchAsset from "../assets/asset-source";
+import { isTouchMode } from "../touch/touch-mode";
 import { isSkinImageUrl, type SkinTextures } from "./skin-textures";
 import NWindowStyle from "./nwindow-style";
 
@@ -154,12 +155,18 @@ export class NWindowCanvas { // Mirrors the two NWindow paint primitives: 0x1001
                 }
             }));
 
-            const decoded = (await Promise.all([...byPackage.values()].map(group => this.asset.decodeUITextures(group, useIntrinsicAlpha)))).flat();
+            // On touch devices, release each package's raw RGBA frames before decoding the next one.
+            const packages = [...byPackage.values()];
+            const batches = isTouchMode() ? packages.map(group => [group]) : [packages];
 
-            for (const texture of decoded) {
-                const image = { frames: await Promise.all(texture.frames.map(frame => createImageBitmap(new ImageData(new Uint8ClampedArray(frame), texture.width, texture.height)))), frameTime: texture.frameTime };
+            for (const batch of batches) {
+                const decoded = (await Promise.all(batch.map(group => this.asset.decodeUITextures(group, useIntrinsicAlpha)))).flat();
 
-                for (const key of keysBySource.get(texture.path.toLowerCase())) this.textures.set(key, image);
+                for (const texture of decoded) {
+                    const image = { frames: await Promise.all(texture.frames.map(frame => createImageBitmap(new ImageData(new Uint8ClampedArray(frame), texture.width, texture.height)))), frameTime: texture.frameTime };
+
+                    for (const key of keysBySource.get(texture.path.toLowerCase())) this.textures.set(key, image);
+                }
             }
 
             const defaultKey = this.getTextureKey(TEX_DEFAULT_ICON, useIntrinsicAlpha);

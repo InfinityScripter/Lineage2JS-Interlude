@@ -1,3 +1,4 @@
+import { preferences } from "../preferences";
 import { IEngineComponent } from "./components";
 import type { WorkerMemoryStats_T } from "../assets/decode-worker/decode-protocol";
 import Stats from "../rendering/stats";
@@ -79,7 +80,7 @@ export class UIManager implements IEngineComponent<GameManager> {
         header.append(title, hint);
         this.stats.dom.classList.add("debug-stats");
         this.stats.showPanel(0);
-        this.statsWindow.style.display = localStorage.getItem("showFPS:*") === "true" ? "block" : "none";
+        this.statsWindow.style.display = preferences.getItem("showFPS:*") === "true" ? "block" : "none";
         document.body.appendChild(this.stats.dom);
 
         const tabs = document.createElement("nav");
@@ -345,7 +346,7 @@ export class UIManager implements IEngineComponent<GameManager> {
         panel.append(this.statisticsCanvas, this.statisticsElement);
         this.addCheckbox(panel, "Show FPS overlay", this.statsWindow.style.display !== "none", value => {
             this.statsWindow.style.display = value ? "block" : "none";
-            localStorage.setItem("showFPS:*", String(value));
+            preferences.setItem("showFPS:*", String(value));
         });
     }
 
@@ -499,7 +500,7 @@ export class UIManager implements IEngineComponent<GameManager> {
 
         this.fogPreset = preset;
         if (this.fogPresetSelect) this.fogPresetSelect.value = preset;
-        localStorage.setItem("fogPreset:*", preset);
+        preferences.setItem("fogPreset:*", preset);
         this.manGame.getComponent("render").needsUpdate = true;
     }
 
@@ -720,40 +721,40 @@ export class UIManager implements IEngineComponent<GameManager> {
     public addClippingRangeControls(): void {
         const asset = this.manGame.getComponent("asset"), render = this.manGame.getComponent("render");
         const clippingRange = asset.userConfig.clippingRange;
-        const options = JSON.parse(localStorage.getItem("option:*") || "{}");
+        const options = JSON.parse(preferences.getItem("option:*") || "{}");
         const postProcessType = options.postProcessType ?? asset.userConfig.game.postProcessType;
         render.setPostProcessType(postProcessType);
         this.addSelect(this.qualitySection, "Shader", SHADER_OPTIONS, String(postProcessType), value => {
-            const postProcessType = Number(value), options = JSON.parse(localStorage.getItem("option:*") || "{}");
-            localStorage.setItem("option:*", JSON.stringify({ ...options, postProcessType }));
+            const postProcessType = Number(value), options = JSON.parse(preferences.getItem("option:*") || "{}");
+            preferences.setItem("option:*", JSON.stringify({ ...options, postProcessType }));
             render.setPostProcessType(postProcessType);
         });
         const lod = options.staticMeshLod === true, ambientOcclusion = getAmbientOcclusionMode(options.ambientOcclusion);
         render.setAmbientOcclusion(ambientOcclusion);
         this.addSelect(this.qualitySection, "Ambient occlusion", AMBIENT_OCCLUSION_OPTIONS, ambientOcclusion, value => {
             const mode = getAmbientOcclusionMode(value);
-            const options = JSON.parse(localStorage.getItem("option:*") || "{}");
-            localStorage.setItem("option:*", JSON.stringify({ ...options, ambientOcclusion: mode }));
+            const options = JSON.parse(preferences.getItem("option:*") || "{}");
+            preferences.setItem("option:*", JSON.stringify({ ...options, ambientOcclusion: mode }));
             render.setAmbientOcclusion(mode);
         });
         const lightShafts = options.lightShafts === true;
         render.setLightShafts(lightShafts);
         this.addCheckbox(this.qualitySection, "Light shafts", lightShafts, value => {
-            const options = JSON.parse(localStorage.getItem("option:*") || "{}");
-            localStorage.setItem("option:*", JSON.stringify({ ...options, lightShafts: value }));
+            const options = JSON.parse(preferences.getItem("option:*") || "{}");
+            preferences.setItem("option:*", JSON.stringify({ ...options, lightShafts: value }));
             render.setLightShafts(value);
         });
         const enhancedFog = options.enhancedFog === true;
         render.setEnhancedFog(enhancedFog);
         this.addCheckbox(this.qualitySection, "Enhanced fog", enhancedFog, value => {
-            const options = JSON.parse(localStorage.getItem("option:*") || "{}");
-            localStorage.setItem("option:*", JSON.stringify({ ...options, enhancedFog: value }));
+            const options = JSON.parse(preferences.getItem("option:*") || "{}");
+            preferences.setItem("option:*", JSON.stringify({ ...options, enhancedFog: value }));
             render.setEnhancedFog(value);
         });
         render.setStaticMeshLod(lod);
         this.addCheckbox(this.qualitySection, "Static mesh LOD", lod, value => {
-            const options = JSON.parse(localStorage.getItem("option:*") || "{}");
-            localStorage.setItem("option:*", JSON.stringify({ ...options, staticMeshLod: value }));
+            const options = JSON.parse(preferences.getItem("option:*") || "{}");
+            preferences.setItem("option:*", JSON.stringify({ ...options, staticMeshLod: value }));
             render.setStaticMeshLod(value);
         });
         this.addRange(this.qualitySection, "Emitter Range", clippingRange.actor, 1, 12, 0.5, value => {

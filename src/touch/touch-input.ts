@@ -16,7 +16,7 @@ const CAMERA_POINTER = 2;
 const TEXT_INPUT = "input, textarea, select, [contenteditable]";
 const DRAG_HANDLE = ".ndom-button, .ndom-drag, [role='slider']"; // pressed at once: buttons, title bars, scroll thumbs, map
 
-export type TouchTracker_T = { move: (x: number, y: number, time: number) => void, end: (x: number, y: number, isCancelled: boolean) => void };
+export type TouchTracker_T = { move: (x: number, y: number, time: number) => void, end: (x: number, y: number, isCancelled: boolean) => void | boolean };
 
 export type TouchHost_T = {
     layer: HTMLElement;
@@ -27,10 +27,11 @@ export type TouchHost_T = {
     tapName: (x: number, y: number) => boolean;
     releaseModifiers: () => void;
     stopAutoRun: () => void;
+    getSlotBinding: (x: number, y: number, isAimed: boolean) => string;
     useSlot: () => void;
     setCameraHeld: (isHeld: boolean) => void;
     isEditing: () => boolean;
-    startControl: (target: Element, x: number, y: number) => TouchTracker_T;
+    startControl: (target: Element, x: number, y: number, started: number) => TouchTracker_T;
     zoom: (isCloser: boolean) => void;
 };
 
@@ -39,10 +40,12 @@ type MouseInit_T = { button?: number, buttons?: number, detail?: number, related
 export class TouchInput { // Fingers become the mouse events of the desktop client, so every window and the world keep their own rules.
     protected readonly trackers = new Map<number, TouchTracker_T>();
     protected readonly camera = new Map<number, [number, number]>();
+    protected cameraTap: number = null;
     protected readonly ghost = document.createElement("div");
     protected hovered: Element = null;
     protected dropSlot: Element = null;
     protected lastTap = { time: 0, x: 0, y: 0 };
+    protected closedButton: { time: number, x: number, y: number, bounds: DOMRect } = null;
     protected stopScroll: () => void = null;
 
     public constructor(protected readonly host: TouchHost_T) {
@@ -58,6 +61,17 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
         this.ghost.className = "touch-ghost";
         this.ghost.hidden = true;
         document.body.appendChild(this.ghost);
+    }
+
+    public cancelAll() {
+        this.stopScroll?.();
+        const active = [...this.trackers.values()];
+
+        this.trackers.clear();
+        for (const tracker of active) tracker.end(0, 0, true);
+        this.leave();
+        this.lastTap.time = 0;
+        this.closedButton = null;
     }
 
     public tapWorld(x: number, y: number) {
@@ -89,8 +103,17 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
 
             if (!this.isOwn(target)) continue;
 
-            event.preventDefault();
-            if (this.host.isEditing() && !target.closest(".touch-editor") || target.closest(".touch-hud")) this.trackers.set(touch.identifier, this.host.startControl(target, x, y));
+            if (event.cancelable) event.preventDefault();
+            const closed = this.closedButton;
+
+            // Block repeats anywhere on the vanished button, including a near miss at the edge.
+            if (closed && event.timeStamp - closed.time < DOUBLE_TAP_TIME) {
+                const { left, top, right, bottom } = closed.bounds;
+
+                if (x >= left && x <= right && y >= top && y <= bottom || Math.hypot(x - closed.x, y - closed.y) < DOUBLE_TAP_DISTANCE) continue;
+            }
+            this.closedButton = null;
+            if (this.host.isEditing() && !target.closest(".touch-editor") || target.closest(".touch-hud")) this.trackers.set(touch.identifier, this.host.startControl(target, x, y, event.timeStamp));
             else if (target.closest(".ndom-layer")) this.trackers.set(touch.identifier, this.startWindow(target, x, y));
             else this.trackers.set(touch.identifier, this.startWorld(touch.identifier, target, x, y));
         }
@@ -102,7 +125,7 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
 
             if (!tracker) continue;
 
-            event.preventDefault();
+            if (event.cancelable) event.preventDefault();
             tracker.move(touch.clientX, touch.clientY, event.timeStamp);
         }
     }
@@ -113,7 +136,7 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
 
             if (!tracker) continue;
 
-            event.preventDefault();
+            if (event.cancelable) event.preventDefault();
             this.trackers.delete(touch.identifier);
             tracker.end(touch.clientX, touch.clientY, isCancelled);
         }
@@ -121,7 +144,7 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
 
     protected startWorld(id: number, target: Element, startX: number, startY: number): TouchTracker_T { // One finger turns the camera like the right mouse button, two fingers are the wheel.
         const startTime = performance.now(), speed = this.host.getCameraSpeed();
-        let isRotating = false, isTap = this.camera.size === 0, distance = 0, cameraX = startX, cameraY = startY;
+        let isRotating = false, distance = 0, cameraX = startX, cameraY = startY;
         const stopRotating = () => {
             if (!isRotating) return;
 
@@ -129,6 +152,7 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
             this.fire(target, "pointerup", cameraX, cameraY, { button: 2, pointerId: CAMERA_POINTER });
         };
 
+        this.cameraTap = this.camera.size ? null : id; // A pinch cancels the tap of both fingers, including the stationary one.
         this.camera.set(id, [startX, startY]);
         this.host.setCameraHeld(true);
 
@@ -136,9 +160,9 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
             move: (x, y) => {
                 const [lastX, lastY] = this.camera.get(id);
 
-                if (isTap && Math.hypot(x - startX, y - startY) <= TAP_DISTANCE) return;
+                if (this.cameraTap === id && Math.hypot(x - startX, y - startY) <= TAP_DISTANCE) return;
 
-                isTap = false;
+                this.cameraTap = null;
                 this.camera.set(id, [x, y]);
 
                 if (this.camera.size > 1) {
@@ -163,7 +187,7 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
                 stopRotating();
                 this.camera.delete(id);
                 this.host.setCameraHeld(this.camera.size > 0);
-                if (isTap && !isCancelled && performance.now() - startTime < HOLD_TIME * 2) this.tapWorld(startX, startY);
+                if (this.cameraTap === id && !isCancelled && performance.now() - startTime < HOLD_TIME * 2) this.tapWorld(startX, startY);
             }
         };
     }
@@ -171,7 +195,22 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
     protected startWindow(element: Element, startX: number, startY: number): TouchTracker_T {
         const [target, x0, y0] = this.reachButton(element, startX, startY);
 
-        return target.closest(DRAG_HANDLE) ? this.pressWindow(target, x0, y0) : this.waitWindow(target, x0, y0);
+        // A near miss reaches a button even when the original touch landed on the window.
+        const button = target.closest(".ndom-button, .ndom-link, .ndom-window button");
+        const bounds = button?.getBoundingClientRect();
+        const tracker = target.closest(DRAG_HANDLE) ? this.pressWindow(target, x0, y0) : this.waitWindow(target, x0, y0);
+
+        if (!button) return tracker;
+        return {
+            move: tracker.move,
+            end: (x, y, isCancelled) => {
+                const tapped = tracker.end(x, y, isCancelled);
+                // A busy frame may hold touchend for longer than the double-tap interval.
+                // A service action replaces its page only after the server replies.
+                if (!isCancelled && (!button.getClientRects().length || tapped && button.closest(".touch-board")))
+                    this.closedButton = { time: performance.now(), x, y, bounds };
+            }
+        };
     }
 
     protected pressWindow(target: Element, startX: number, startY: number): TouchTracker_T {
@@ -198,26 +237,43 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
     protected waitWindow(target: Element, startX: number, startY: number): TouchTracker_T {
         let mode: "wait" | "hold" | "drag" | "scroll" = "wait", wheel = 0, lastY = startY, lastTime = performance.now(), speed = 0;
         const slot = target.closest(".ndom-touch-press");
-        const hold = window.setTimeout(() => {
+        const isEmpty = !!slot?.classList.contains("is-empty"); // An empty cell only turns the page.
+        const getBinding = (isAimed: boolean) => slot && this.host.getSlotBinding(startX, startY, isAimed);
+        const icon = getBinding(false), use = getBinding(true); // A drag moves the icon, only its use depends on the target.
+        const changed = (isDrag: boolean) => isDrag ? icon !== getBinding(false) : use !== getBinding(true);
+        const list = target.closest<HTMLElement>(".atlas-list, .atlas-details, .shop-basket, .touch-board-list");
+        const grid = target.closest<HTMLElement>(".touch-shop-grid");
+        const pane = list ?? grid;
+        const scale = pane ? pane.getBoundingClientRect().height / pane.offsetHeight : 1;
+        const hold = list || isEmpty ? 0 : window.setTimeout(() => {
             mode = "hold";
             navigator.vibrate?.(12);
             this.hover(target, startX, startY);
         }, HOLD_TIME);
         const scroll = (delta: number) => {
-            for (wheel += delta; Math.abs(wheel) >= WHEEL_STEP; wheel -= Math.sign(wheel) * WHEEL_STEP) this.fire(target, "wheel", startX, startY, { deltaY: Math.sign(wheel) * 100 });
+            // A synthetic wheel drives the old windows, but has no browser scroll action.
+            if (list) {
+                list.scrollTop += delta / (scale || 1);
+                return;
+            }
+            for (wheel += delta / (scale || 1); Math.abs(wheel) >= WHEEL_STEP; wheel -= Math.sign(wheel) * WHEEL_STEP) this.fire(target, "wheel", startX, startY, { deltaY: Math.sign(wheel) * 100 });
         };
 
-        slot?.classList.add("is-pressed");
+        if (!isEmpty) slot?.classList.add("is-pressed");
 
         return {
             move: (x, y, time) => {
                 const isFar = Math.hypot(x - startX, y - startY) > TAP_DISTANCE;
 
-                if (mode === "wait" && isFar) {
+                // A long press shows item details. Moving from there scrolls the shop,
+                // since adding to the cart already has its own button on a phone.
+                if (isFar && (mode === "wait" || mode === "hold" && grid)) {
+                    if (mode === "hold") this.leave();
                     window.clearTimeout(hold);
                     slot?.classList.remove("is-pressed");
                     mode = "scroll";
                 } else if (mode === "hold" && isFar) {
+                    if (changed(true)) return;
                     mode = "drag";
                     this.leave();
                     this.press(target, startX, startY);
@@ -233,15 +289,20 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
             end: (x, y, isCancelled) => {
                 window.clearTimeout(hold);
                 slot?.classList.remove("is-pressed");
+                if (isEmpty || changed(mode === "drag")) isCancelled = true;
 
                 if (mode === "drag") {
                     this.release(target, x, y, isCancelled);
                     this.hovered = document.elementFromPoint(x, y); // no finger is left over the place of the drop
                     this.leave();
                 }
-                else if (mode === "wait" && !isCancelled) this.tap(target, startX, startY);
+                else if (mode === "wait" && !isCancelled) {
+                    this.tap(target, startX, startY);
+                    return true;
+                }
                 else if (mode === "hold" && !isCancelled && slot) this.rightClick(target, startX, startY); // auto soul shots on the shortcut bar
-                else if (mode === "scroll" && !isCancelled && !slot) this.coast(scroll, speed);
+                else if (mode === "scroll" && !isCancelled && !slot && performance.now() - lastTime < 100) this.coast(scroll, speed);
+                return false;
             }
         };
     }
@@ -265,7 +326,7 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
     protected reachButton(target: Element, x: number, y: number): [Element, number, number] { // The original close boxes are 15 px, a finger is not.
         const wnd = target.closest(".ndom-window");
 
-        if (!wnd || target.closest(".ndom-button, .ndom-link, .ndom-inventory-item, .ndom-touch-press")) return [target, x, y];
+        if (!wnd || target.closest("button, .ndom-button, .ndom-link, .ndom-inventory-item, .ndom-touch-press")) return [target, x, y];
 
         let owner = wnd;
 
@@ -421,7 +482,14 @@ export class TouchInput { // Fingers become the mouse events of the desktop clie
         const bubbles = type !== "mouseenter" && type !== "mouseleave";
         const init = { bubbles, cancelable: bubbles, composed: true, view: window, clientX: x, clientY: y, screenX: x, screenY: y, button, buttons, detail, relatedTarget, ctrlKey: ctrl, shiftKey: shift };
 
-        if (type === "wheel") return target.dispatchEvent(new WheelEvent(type, { ...init, deltaY }));
+        if (type === "wheel") {
+            const event = new WheelEvent(type, { ...init, deltaY });
+
+            // Legacy grids count 120-unit notches in the opposite direction. A synthetic
+            // wheelDelta can be zero or a copy of deltaY, depending on the browser.
+            Object.defineProperty(event, "wheelDelta", { value: -Math.sign(deltaY) * 120 });
+            return target.dispatchEvent(event);
+        }
         if (type.startsWith("pointer")) return target.dispatchEvent(new PointerEvent(type, { ...init, pointerId, pointerType: "mouse", isPrimary: true }));
 
         return target.dispatchEvent(new MouseEvent(type, init));

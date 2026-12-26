@@ -18,6 +18,9 @@ export class NCTutorialViewerWnd { // NConsole OnCreate 0x100624c0 creates it at
     public onPassCmd: (command: string) => void = null;
     public onFile: (path: string) => void = null;
     protected readonly viewer: NCHtmlViewer;
+    private page: string = null;
+    private dismissed: string = null;
+    private returning = false;
 
     public constructor(protected readonly layer: NDomLayer) {
         const middle = HEIGHT - 20 - 12 - 9, count = Math.trunc(middle / 12);
@@ -28,7 +31,10 @@ export class NCTutorialViewerWnd { // NConsole OnCreate 0x100624c0 creates it at
         for (let i = 0; i < count; i++) layer.tile(this.element, 0, 32 + i * 12, WIDTH, 12, 0, 0, WIDTH, 12, TEX_BACK_MID);
         layer.tile(this.element, 0, 32 + count * 12, WIDTH, middle - count * 12, 0, 0, WIDTH, middle - count * 12, TEX_BACK_MID);
         layer.tile(this.element, 0, HEIGHT - 9, WIDTH, 9, 0, 0, WIDTH, 9, TEX_BACK_BOTTOM);
-        NCFrameCtrl.createDOM(layer, this.element, WIDTH, layer.getManager().getSysString(TITLE_SYSSTRING), false, () => this.hide());
+        NCFrameCtrl.createDOM(layer, this.element, WIDTH, layer.getManager().getSysString(TITLE_SYSSTRING), false, () => {
+            this.dismissed = this.page;
+            this.hide();
+        });
 
         this.viewer = new NCHtmlViewer(layer, this.element, 8, 32, WIDTH - 8 - 7, middle);
         this.viewer.onLink = link => { if (this.onLink) this.onLink(link); }; // NCTutorialHtmlViewer 0x102c89e0: LINK 0x1005cc8e, BYPASS 0x1007276c
@@ -39,7 +45,18 @@ export class NCTutorialViewerWnd { // NConsole OnCreate 0x100624c0 creates it at
 
     public placeOnScreen(screenWidth: number, _screenHeight: number) { this.layer.place(this.element, Math.trunc(screenWidth - WIDTH), 0); } // TutorialViewerWnd in interface.xdat: top right
 
+    public beginEntry(returning: boolean) {
+        this.returning = returning;
+        if (!returning) this.dismissed = null;
+    }
+
     public async show(html: string) { // NConsole::ShowTutorialHtml 0x10068d70
+        // The server can resend the welcome page seconds after a dropped connection.
+        const alreadyClosed = this.returning && this.dismissed === html;
+        this.returning = false;
+        if (alreadyClosed) return;
+        this.dismissed = null;
+        this.page = html;
         this.element.hidden = false;
         this.layer.activate(this.element);
         await this.viewer.setHtml(html);

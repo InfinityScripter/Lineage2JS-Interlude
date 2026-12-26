@@ -130,6 +130,7 @@ export class GameClient {
     }
 
     public isConnected() { return this.socket.isOpen(); }
+    public isRetrying() { return this.socket.isRetrying(); }
     public close() {
         this.stopReplayPlayback();
         this.socket.close();
@@ -278,10 +279,22 @@ export class GameClient {
     public requestMagicSkillList(first: number, second: number) { this.send(new PacketWriter().d(GamePackets.GameClientPacket_T.RequestMagicSkillList).d(second).d(first)); } // UNetworkHandler::RequestMagicSkillList 0x6c8683: "ddd".
     public characterDelete(slot: number) { this.send(this.write(GamePackets.GameClientPacket_T.CharacterDelete).d(slot)); }
     public characterRestore(slot: number) { this.send(this.write(GamePackets.GameClientPacket_T.CharacterRestore).d(slot)); }
-    public enterWorld() { this.send(this.write(GamePackets.GameClientPacket_T.EnterWorld).b(new Uint8Array(104))); } // Hardware ids and a route to the server, left empty.
+    public enterWorld() {
+        // The stock server reads only the 104 hardware/route bytes. Append CYR1 for servers with bot speech.
+        this.send(this.write(GamePackets.GameClientPacket_T.EnterWorld).b(new Uint8Array(104)).d(0x31525943));
+    }
     public requestSkillList() { this.send(this.write(GamePackets.GameClientPacket_T.RequestSkillList)); }
     public requestShortCutUse(slot: number, ctrl: boolean, shift: boolean) { this.send(this.write(GamePackets.GameClientPacket_T.RequestShortCutUse).d(slot).d(ctrl ? 1 : 0).c(shift ? 1 : 0)); }
     public requestShortCutReg(type: number, slot: number, id: number, level: number = 1) { this.send(this.write(GamePackets.GameClientPacket_T.RequestShortCutReg).d(type).d(slot).d(id).d(level)); }
+    // Shortcut type NONE is ignored by an unmodified server. Only use moves after its opt-in reply.
+    public requestShortCutSupport() {
+        this.send(this.write(GamePackets.GameClientPacket_T.RequestShortCutReg).d(0).d(0).d(0).d(GamePackets.SHORTCUT_MOVE_VERSION).d(0));
+    }
+
+    public requestShortCutMove(requestId: number, classIndex: number, from: GamePackets.ShortCut_T, to: number, target: GamePackets.ShortCut_T) {
+        this.send(this.write(GamePackets.GameClientPacket_T.RequestShortCutReg).d(0).d(from.slot).d(to).d(GamePackets.SHORTCUT_MOVE_VERSION)
+            .d(requestId).d(classIndex).d(from.type).d(from.id).d(target?.type ?? 0).d(target?.id ?? 0));
+    }
     public requestAutoSoulShot(itemId: number, isEnabled: boolean) { this.send(this.write(GamePackets.GameClientPacket_T.Extended).h(GamePackets.GameClientExPacket_T.RequestAutoSoulShot)
         .d(itemId)
         .d(isEnabled ? 1 : 0)); }

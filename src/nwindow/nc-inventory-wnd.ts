@@ -1,3 +1,4 @@
+import { preferences } from "../preferences";
 import { createEnchantLabel, getEnchantColor } from "./enchant-label";
 import getCrystalGradeSymbol from "./item-symbol";
 import NDomLayer, { NDOM_SCROLL_TEXTURES, type NDomButton_T, type NDomScrollPane_T } from "./ndom";
@@ -169,6 +170,7 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
 
         const frame = layer.createWindow(0, 0, 256, 20, this.element);
 
+        frame.classList.add("ndom-drag");
         layer.tile(frame, 0, 0, 16, 20, 0, 0, 16, 20, TEX_FRAME_LEFT);
         layer.tile(frame, 16, 0, 224, 20, 0, 0, 32, 20, TEX_FRAME_MID);
         layer.tile(frame, 240, 0, 16, 20, 0, 0, 16, 20, TEX_FRAME_RIGHT);
@@ -459,6 +461,8 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
         this.setVisible(false);
         this.folded.hidden = false;
         this.placeFoldedOnScreen(true);
+        // The folded icon is opaque, so the ordinary visibility observer does not raise it over the HUD.
+        if (hasTouchLayout()) this.layer.activate(this.folded);
         this.folded.focus();
     }
 
@@ -547,11 +551,11 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
 
         const arrSavedOrder = this.arrBagOrder[0].map(objectId => cacheItems.get(objectId)!.itemId);
 
-        localStorage.setItem(this.orderKey, JSON.stringify(arrSavedOrder));
+        preferences.setItem(this.orderKey, JSON.stringify(arrSavedOrder));
     }
 
     protected restoreOrder() { // NWindow 0x10099010: search begins at savedIndex, not targetIndex.
-        const arrSavedOrder: number[] = JSON.parse(localStorage.getItem(this.orderKey) || "[]");
+        const arrSavedOrder: number[] = JSON.parse(preferences.getItem(this.orderKey) || "[]");
         const order = this.arrBagOrder[0], cacheItems = new Map(this.items.map(item => [item.objectId, item]));
         let targetIndex = 0;
 

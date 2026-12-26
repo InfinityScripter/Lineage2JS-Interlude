@@ -4,6 +4,7 @@ import { getSharedScriptKey, type GameStrings_T, type WorldGuide_T, type Matinee
 import type { LocalizationProperty_T, LoadSettings_T } from "@l2js/engine/contracts/config";
 import type { ICharacterArmorSelection, INpcDefinition, ICharacterGroup, ICharacterEquipment, INpcEquipment } from "@l2js/engine/contracts/pawn";
 import type DecodeEngine from "./decode-engine";
+import type { EffectTemplateOptions_T } from "./decode-protocol";
 import { deserializeLibraryAsync } from "./library-serializer";
 import { hasCachedLibrary } from "./decode-cache";
 import { isCacheEnabled } from "./cache-storage";
@@ -508,7 +509,13 @@ export class DecodeWorkerClient {
     public setWorldLoading(isLoading: boolean): void {
         this.isWorldLoading = isLoading;
         if (isLoading) this.restartIdleWorkers();
-        if (isLoading || this.loadingSectorCount || !this.loadingWorker || this.precacheWorker === this.loadingWorker) return;
+        else this.releaseLoadingWorker();
+    }
+
+    protected releaseLoadingWorker(): void {
+        // On touch, release the sector's packages before building the scene and all nearby actors.
+        if (this.isWorldLoading && !isTouchMode()) return;
+        if (this.loadingSectorCount || !this.loadingWorker || this.precacheWorker === this.loadingWorker) return;
 
         this.loadingWorker.terminate();
         this.loadingWorker = null;
@@ -531,7 +538,7 @@ export class DecodeWorkerClient {
 
             if (cached !== undefined) this.cacheSectorHits.set(sectorName, cached);
             this.loadingSectorCount--;
-            if (!this.isWorldLoading) this.setWorldLoading(false);
+            this.releaseLoadingWorker();
         }
     }
 
@@ -695,7 +702,8 @@ export class DecodeWorkerClient {
         const animationSet = `${packageName}.${meshName}`.toLowerCase();
         const includeAnimations = npcId === null || !this.npcAnimationSets.has(animationSet);
 
-        if (bundleName !== null && isCacheEnabled(settings)) await this.precacheNpcBundle(settings, packageName);
+        // On a phone the first visible NPC should not wait for every model in its package.
+        if (bundleName !== null && !isTouchMode() && isCacheEnabled(settings)) await this.precacheNpcBundle(settings, packageName);
 
         if (this.mainThreadEngine) {
             const library = await this.mainThreadEngine.decodeSkeletalMesh(settings, packageName, meshName, scriptClassPath, texturePaths, npcId, includeAnimations, equipment);
@@ -732,9 +740,9 @@ export class DecodeWorkerClient {
         return this.dispatch(workerIndex, { type: "decodeVehicle", settings });
     }
 
-    public async decodeEffectTemplates(settings: LoadSettings_T, classPaths: string[], soundPaths: string[] = [], scriptClassPaths: string[] = [], requiredSounds: boolean = true, staticMeshPaths: string[] = []): Promise<DecodeLibrary> {
+    public async decodeEffectTemplates(settings: LoadSettings_T, classPaths: string[], soundPaths: string[] = [], scriptClassPaths: string[] = [], options: EffectTemplateOptions_T = {}): Promise<DecodeLibrary> {
         if (this.mainThreadEngine) {
-            const library = await this.mainThreadEngine.decodeEffectTemplates(settings, classPaths, soundPaths, scriptClassPaths, requiredSounds, staticMeshPaths);
+            const library = await this.mainThreadEngine.decodeEffectTemplates(settings, classPaths, soundPaths, scriptClassPaths, options.requiredSounds, options.staticMeshPaths);
 
             return Object.setPrototypeOf(library, DecodeLibrary.prototype) as DecodeLibrary;
         }
@@ -743,11 +751,17 @@ export class DecodeWorkerClient {
 
         if (workerIndex < 0) throw new Error("Decode worker is dead");
 
-        return this.dispatch(workerIndex, { type: "decodeEffectTemplates", settings, classPaths, soundPaths, scriptClassPaths, requiredSounds, staticMeshPaths });
+        return this.dispatch(workerIndex, { type: "decodeEffectTemplates", settings, classPaths, soundPaths, scriptClassPaths, ...options });
     }
 
     public decodeScriptClass(settings: LoadSettings_T, classPath: string): Promise<DecodeLibrary> {
-        if (!this.cacheScriptLibraries.has(classPath)) this.cacheScriptLibraries.set(classPath, this.decodeEffectTemplates(settings, [], [], [classPath]));
+        if (!this.cacheScriptLibraries.has(classPath)) {
+            const request = this.decodeEffectTemplates(settings, [], [], [classPath]);
+            this.cacheScriptLibraries.set(classPath, request);
+            request.catch(() => {
+                if (this.cacheScriptLibraries.get(classPath) === request) this.cacheScriptLibraries.delete(classPath);
+            });
+        }
 
         return this.cacheScriptLibraries.get(classPath);
     }
@@ -770,7 +784,13 @@ export class DecodeWorkerClient {
         const visual = record ? record.visualEffect.toLowerCase() === "none" ? JSON.stringify([id, record.name, record.castStyle === 0]) : record.visualEffect.toLowerCase() : `${id}:${level}`;
         const key = `${visual}:${settings.rgbaTextures !== false ? "rgba" : "native"}`;
 
-        if (!this.cacheSkillLibraries.has(key)) this.cacheSkillLibraries.set(key, this.loadSkill(settings, id, level, urgent, record, key));
+        if (!this.cacheSkillLibraries.has(key)) {
+            const request = this.loadSkill(settings, id, level, urgent, record, key);
+            this.cacheSkillLibraries.set(key, request);
+            request.catch(() => {
+                if (this.cacheSkillLibraries.get(key) === request) this.cacheSkillLibraries.delete(key);
+            });
+        }
 
         const pending = this.pendingSkillRequests.get(key);
 
@@ -915,7 +935,7 @@ export class DecodeWorkerClient {
             if (--this.precacheCount === 0) {
                 if (worker !== this.loadingWorker) worker.terminate();
                 this.precacheWorker = null;
-                if (worker === this.loadingWorker) this.setWorldLoading(this.isWorldLoading);
+                if (worker === this.loadingWorker) this.releaseLoadingWorker();
             }
         }
     }

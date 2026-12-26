@@ -1,3 +1,4 @@
+import { preferences } from "../preferences";
 import NCStatusWnd from "./nc-status-wnd";
 import type NDomLayer from "./ndom";
 import type { NDomButton_T, NDomCheckBox_T } from "./ndom";
@@ -170,7 +171,7 @@ export class NCPartyWnd extends NCStatusWnd { // NCPartyWnd: NCConsole 0x10060fd
     protected readonly optionWnd: HTMLDivElement;
     protected readonly smallCheck: NDomCheckBox_T;
     protected effects = PartyEffects_T.None;
-    protected isSmall = localStorage.getItem(SMALL_OPTION) === "1";
+    protected isSmall = preferences.getItem(SMALL_OPTION) === "1";
 
     public onAction: (objectId: number, shift: boolean, ctrl: boolean) => void = null;
     public onAssist: (objectId: number) => void = null;
@@ -200,7 +201,7 @@ export class NCPartyWnd extends NCStatusWnd { // NCPartyWnd: NCConsole 0x10060fd
         this.smallCheck = layer.checkbox(this.optionWnd, 28, 55, 200, 25, manager.getSysString(SysString_T.SmallPartyWindow));
         layer.button(this.optionWnd, 90, 98, 76, 23, SKIN_SLOTS.button, SKIN_SLOTS.buttonDown, null, manager.getSysString(SysString_T.OK), () => {
             this.isSmall = this.smallCheck.getChecked();
-            localStorage.setItem(SMALL_OPTION, this.isSmall ? "1" : "0");
+            preferences.setItem(SMALL_OPTION, this.isSmall ? "1" : "0");
             this.optionWnd.hidden = true;
             this.update();
         });

@@ -12,8 +12,17 @@ export type EquippedItem_T = { id: number, objectId: number, count: number, grad
 
 const STORE_SIGN_LENGTH = 29; // the server disconnects a player for a longer one
 
+type ShortcutEdit = { slot: number, entry: GamePackets.ShortCut_T }
+    | { requestId: number, from: GamePackets.ShortCut_T, to: number, target: GamePackets.ShortCut_T };
+
 export class NetworkItems {
     public readonly shortcuts = new Map<number, GamePackets.ShortCut_T>();
+    private readonly confirmedShortCuts = new Map<number, GamePackets.ShortCut_T>();
+    private readonly shortcutEdits: ShortcutEdit[] = [];
+    private shortcutTimer: number = null;
+    private shortcutClassIndex: number = null;
+    private shortcutQueryUntil = 0;
+    private shortcutSequence = 0;
     public readonly autoSoulShots = new Set<number>();
     public readonly inventory = new Map<number, GamePackets.InventoryItem_T>();
     public inventoryOrderNamespace = 0;
@@ -428,9 +437,9 @@ export class NetworkItems {
             this.skills.set(id, { id, level, isPassive });
         }
         this.network.ui.setSkills([...this.skills.values()]);
-        for (const shortcut of this.shortcuts.values())
-            if (shortcut.type === GamePackets.ShortCutType_T.TYPE_SKILL && shortcut.characterType !== 2 && this.skills.has(shortcut.id)) this.setShortCut(shortcut);
-        void this.preloadSkills();
+        // A class change can deliver SkillList before or after ShortcutInit.
+        this.refreshShortCuts();
+        void this.preloadSkills().catch(error => console.warn("[network] skill preload failed, will retry on use", error));
 
         if (this.resolveSkillList) this.resolveSkillList();
         this.resolveSkillList = null;
@@ -754,7 +763,16 @@ export class NetworkItems {
     protected getShortCutItem(shortcut: GamePackets.ShortCut_T) { return (shortcut.characterType === 2 ? this.petInventory : this.inventory).get(shortcut.id); }
 
     public setShortCut(shortcut: GamePackets.ShortCut_T) {
-        if (shortcut.type === GamePackets.ShortCutType_T.TYPE_SKILL && shortcut.characterType !== 2 && this.skills.has(shortcut.id)) shortcut.level = this.skills.get(shortcut.id).level;
+        if (shortcut.type === GamePackets.ShortCutType_T.TYPE_SKILL && shortcut.characterType !== 2) {
+            const skill = this.skills.get(shortcut.id);
+
+            if (!skill || skill.isPassive) {
+                this.shortcuts.delete(shortcut.slot);
+                this.network.ui.removeShortCut(shortcut.slot);
+                return;
+            }
+            shortcut.level = skill.level;
+        }
         const item = this.getShortCutItem(shortcut);
 
         if (shortcut.type === GamePackets.ShortCutType_T.TYPE_ITEM && shortcut.characterType === 2 && !item) return;
@@ -762,13 +780,121 @@ export class NetworkItems {
         this.network.ui.setShortCut(shortcut, item, !!item && (this.autoSoulShots.has(item.itemId) || shortcut.characterType !== 2 && this.network.plugins.isItemToggled(item.itemId)), this.macros.get(shortcut.id));
     }
 
-    public onShortCutDelete(packet: PacketReader) { // Engine 0x10403f30 reads one "d"; NWindow 0x10108500 only clears the slot.
-        const index = packet.d();
+    // Display pending drags immediately. A snapshot or a timeout always starts from the
+    // last server bar, including skills which the current class cannot use.
+    private refreshShortCuts() {
+        const bar = new Map(this.confirmedShortCuts);
+        for (const edit of this.shortcutEdits) {
+            if ("from" in edit) {
+                bar.set(edit.to, { ...edit.from, slot: edit.to });
+                if (edit.target) bar.set(edit.from.slot, { ...edit.target, slot: edit.from.slot });
+                else bar.delete(edit.from.slot);
+            } else if (edit.entry) bar.set(edit.slot, edit.entry);
+            else bar.delete(edit.slot);
+        }
+        for (const slot of this.shortcuts.keys()) {
+            if (bar.has(slot)) continue;
+            this.shortcuts.delete(slot);
+            this.network.ui.removeShortCut(slot);
+        }
+        for (const shortcut of bar.values())
+            if (this.shortcuts.get(shortcut.slot) !== shortcut || shortcut.type === GamePackets.ShortCutType_T.TYPE_SKILL) this.setShortCut(shortcut);
+    }
 
-        if (index >= GamePackets.SHORTCUT_PAGE_COUNT * GamePackets.SHORTCUT_SLOTS_PER_PAGE) return;
+    private editShortCut(edit: ShortcutEdit) {
+        this.shortcutEdits.push(edit);
+        this.refreshShortCuts();
+        this.saveNextShortCut();
+    }
 
-        this.shortcuts.delete(index);
-        this.network.ui.removeShortCut(index);
+    // Mobius may process two writes in reverse order. A move uses one server transaction
+    // when supported. Legacy registrations and deletions still wait for each other.
+    private saveNextShortCut() {
+        const edit = this.shortcutEdits[0];
+        if (!edit || this.shortcutTimer !== null) return;
+
+        this.shortcutTimer = window.setTimeout(() => {
+            this.finishShortCut(false);
+            this.refreshShortCuts();
+            if (this.shortcutClassIndex !== null) this.network.session.game.requestShortCutSupport();
+        }, 8000);
+        const game = this.network.session.game;
+        if ("from" in edit) game.requestShortCutMove(edit.requestId, this.shortcutClassIndex, edit.from, edit.to, edit.target);
+        else if (edit.entry) game.requestShortCutReg(edit.entry.type, edit.slot, edit.entry.id, edit.entry.characterType);
+        else game.requestShortCutDel(edit.slot);
+    }
+
+    private finishShortCut(ok: boolean) {
+        clearTimeout(this.shortcutTimer);
+        this.shortcutTimer = null;
+        if (ok) this.shortcutEdits.shift();
+        else {
+            // Later drags depend on this one, so a failed registration must not delete its source.
+            this.shortcutEdits.length = 0;
+            this.network.ui.addSystemMessage("Сервер не подтвердил изменения панели. Проверьте ячейки.", NWindowStyle.DEFAULT_COLOR);
+        }
+    }
+
+    public resetShortCuts() {
+        clearTimeout(this.shortcutTimer);
+        this.shortcutTimer = this.shortcutClassIndex = null;
+        this.shortcutQueryUntil = 0;
+        this.shortcutEdits.length = 0;
+        this.confirmedShortCuts.clear();
+        this.shortcuts.clear();
+        this.network.ui.clearShortCuts();
+    }
+
+    public requestShortCutSupport() {
+        if (this.shortcutEdits.length) {
+            this.finishShortCut(false);
+            this.refreshShortCuts();
+        }
+        this.shortcutClassIndex = null;
+        this.shortcutQueryUntil = performance.now() + 8000;
+        this.network.session.game.requestShortCutSupport();
+    }
+
+    public onShortCutInit(entries: GamePackets.ShortCut_T[], reply: GamePackets.ShortCutReply_T = null) {
+        const edit = this.shortcutEdits[0];
+        if (reply) {
+            if (reply.requestId === 0) {
+                // A query during a class change can be declined while the bar is being restored.
+                // The reply still identifies a server supporting transactional moves.
+                this.shortcutClassIndex = reply.classIndex;
+                if (!reply.ok || edit) return;
+            } else {
+                if (!edit || !("from" in edit) || edit.requestId !== reply.requestId) return;
+                this.shortcutClassIndex = reply.classIndex;
+                this.finishShortCut(reply.ok);
+            }
+        } else if (edit && "slot" in edit && !edit.entry && !entries.some(entry => entry.slot === edit.slot)) {
+            this.finishShortCut(true);
+        }
+        this.confirmedShortCuts.clear();
+        for (const entry of entries) this.confirmedShortCuts.set(entry.slot, entry);
+        this.refreshShortCuts();
+        this.saveNextShortCut();
+    }
+
+    public onShortCutRegister(entry: GamePackets.ShortCut_T) {
+        this.confirmedShortCuts.set(entry.slot, entry);
+        const edit = this.shortcutEdits[0];
+        if (edit && "slot" in edit && edit.slot === entry.slot && edit.entry?.type === entry.type && edit.entry.id === entry.id)
+            this.finishShortCut(true);
+        this.refreshShortCuts();
+        this.saveNextShortCut();
+    }
+
+    public onShortCutDelete(packet: PacketReader) {
+        const slot = packet.d();
+        if (slot < 0 || slot >= GamePackets.SHORTCUT_PAGE_COUNT * GamePackets.SHORTCUT_SLOTS_PER_PAGE) return;
+
+        this.confirmedShortCuts.delete(slot);
+        const edit = this.shortcutEdits[0];
+        if (edit && "slot" in edit && edit.slot === slot && !edit.entry) this.finishShortCut(true);
+        this.refreshShortCuts();
+        this.saveNextShortCut();
     }
 
     public onAutoSoulShot(packet: PacketReader) {
@@ -816,15 +942,15 @@ export class NetworkItems {
         this.network.session.game.requestAutoSoulShot(id, !this.autoSoulShots.has(id));
     }
 
-    protected requestShortCutReg(type: GamePackets.ShortCutType_T, index: number, id: number, level: number = 1) { // NWindow 0x1007a1e0 plays pickup after registration.
-        this.network.session.game.requestShortCutReg(type, index, id, level);
+    protected requestShortCutReg(type: GamePackets.ShortCutType_T, index: number, id: number, characterType: number = 1) { // NWindow 0x1007a1e0 plays pickup after registration.
+        this.editShortCut({ slot: index, entry: { type, slot: index, id, characterType, level: type === GamePackets.ShortCutType_T.TYPE_SKILL ? this.skills.get(id)?.level ?? 1 : -1 } });
         void this.network.getParent().getComponent("audio").playInterfaceSound("ItemSound.pickup");
     }
 
     public registerSkillShortCut(id: number, page: number, slot: number) {
         const skill = this.skills.get(id);
 
-        if (!this.network.actors.inWorld || !skill) return;
+        if (!this.network.actors.inWorld || !skill || skill.isPassive) return;
         if (!GamePackets.isValidShortCut(page, slot)) throw new Error(`Invalid shortcut ${page}:${slot}.`);
 
         this.requestShortCutReg(GamePackets.ShortCutType_T.TYPE_SKILL, page * GamePackets.SHORTCUT_SLOTS_PER_PAGE + slot, id);
@@ -873,12 +999,24 @@ export class NetworkItems {
         if (!GamePackets.isValidShortCut(page, slot) || !GamePackets.isValidShortCut(targetPage, targetSlot))
             throw new Error(`Invalid shortcut move ${page}:${slot} -> ${targetPage}:${targetSlot}.`);
 
-        this.requestShortCutReg(source.type, targetIndex, source.id, source.characterType ?? 1);
-        this.network.session.game.requestShortCutDel(index);
-        this.shortcuts.delete(index);
-        this.network.ui.removeShortCut(index);
+        if (this.shortcutClassIndex !== null) {
+            this.editShortCut({ requestId: ++this.shortcutSequence, from: source, to: targetIndex, target });
+            void this.network.getParent().getComponent("audio").playInterfaceSound("ItemSound.pickup");
+            return;
+        }
 
-        if (target) this.requestShortCutReg(target.type, index, target.id, target.characterType ?? 1);
+        // A legacy server cannot swap safely. Losing the connection after the first
+        // registration would permanently overwrite the other assignment.
+        if (performance.now() < this.shortcutQueryUntil) {
+            this.network.ui.addSystemMessage("Обновляем панель. Повторите перенос через несколько секунд.", NWindowStyle.DEFAULT_COLOR);
+            return;
+        }
+        if (target || this.confirmedShortCuts.has(targetIndex)) {
+            this.network.ui.addSystemMessage("Сервер не поддерживает обмен. Перенесите значок в свободную ячейку.", NWindowStyle.DEFAULT_COLOR);
+            return;
+        }
+        this.requestShortCutReg(source.type, targetIndex, source.id, source.characterType ?? 1);
+        this.editShortCut({ slot: index, entry: null });
     }
 
     protected getStoreMessages(type: GamePackets.PrivateStoreType_T) {
@@ -1256,9 +1394,7 @@ export class NetworkItems {
             if (!isKept && this.network.plugins.isItemToggled(item.itemId)) this.network.plugins.toggleItem(item.itemId);
         }
 
-        this.network.session.game.requestShortCutDel(index);
-        this.shortcuts.delete(index);
-        this.network.ui.removeShortCut(index);
+        this.editShortCut({ slot: index, entry: null });
     }
 
     public requestEnchantSkillInfo(id: number, level: number) { if (this.network.actors.inWorld) this.network.session.game.requestExEnchantSkillInfo(id, level); }

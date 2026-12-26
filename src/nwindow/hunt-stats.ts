@@ -30,11 +30,13 @@ export class HuntStats { // Our own addition: what the hunt has brought and when
     }
 
     public getText(level: number, exp: number) {
-        if (this.time < 30000) return "Счёт добычи появится через полминуты охоты";
+        const total = `Опыт +${this.exp.toLocaleString("ru")}   Адена +${this.adena.toLocaleString("ru")}`;
+
+        if (this.time < 30000) return total;
         const perHour = (value: number) => Math.round(value * 3600000 / this.time).toLocaleString("ru"), left = EXPERIENCE_TABLE[level + 1] - exp;
         const next = this.exp && left > 0 ? ` До ${level + 1} уровня примерно ${formatTime(left * this.time / this.exp)}` : "";
 
-        return `Охота ${formatTime(this.time)}. В час: ${perHour(this.exp)} опыта, ${perHour(this.adena)} адены.${next}`;
+        return `${total}. За час примерно ${perHour(this.exp)} опыта и ${perHour(this.adena)} аден.${next}`;
     }
 }
 

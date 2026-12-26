@@ -3,7 +3,7 @@ import type NDomLayer from "./ndom";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import type { WindowAction_T } from "../game/window-key-bindings";
 
-export type BotsWindow_T = Extract<WindowAction_T, "atlas" | "stores" | "map"> | "shop";
+export type BotsWindow_T = Extract<WindowAction_T, "atlas" | "stores" | "map"> | "shop" | "buffer";
 type Row_T = { label: string, note: string, text?: string, type?: Say2_T, window?: BotsWindow_T };
 
 const { ALL, SHOUT, PARTY } = Say2_T;
@@ -45,15 +45,14 @@ const TABS: [string, (string | Row_T)[]][] = [
         "Мобов к лагерю приводит один бот: #Имя пуль. Рейд: выбери босса и напиши #engage, танк начнёт первым. Ещё девять бойцов: #raid party."
     ]],
     ["Автоохота", [
-        { label: "Открыть настройки", note: "Команда .play: что делать, кого бить, когда пить зелье", text: ".play" },
-        { label: "Начать", note: "Сам ищет мобов и бьёт. Ещё есть меч в нижнем меню, Alt+Q", text: ".play start" },
-        { label: "Остановить", note: "Герой остаётся на месте", text: ".play stop" },
-        { label: "Умения", note: "Какие умения применять самому", text: ".playskills" },
+        { label: "Подобрать умения", note: "Посмотри набор для своей профессии и оружия. Замена только после подтверждения.", text: ".play preset" },
+        { label: "Настройки охоты", note: "Текущий набор, цели, дистанция и лечение", text: ".play" },
+        { label: "Выбрать вручную", note: "Правка выключит автоподбор. Чтобы включить его снова, нажми «Подобрать умения» и подтверди замену.", text: ".playskills" },
+        { label: "Бафы", note: "Магу для каста и урона выбери Mage. У городского бафера доступны песни и танцы.", window: "buffer" },
         { label: "Банки: включить", note: "Пьёт HP, MP и CP из сумки, когда меньше 70%", text: ".apon" },
         { label: "Банки: выключить", note: "Дальше лечись сам", text: ".apoff" },
-        "Воину отметь Auto Attack. Маг сам не бьёт: выбери ему атакующее умение в Skills.",
-        "Лечащее умение тоже отметь в Skills. Герой полечит себя, когда здоровье ниже HP Percent в настройках.",
-        "Respectful Hunting не даёт бить чужих мобов. В городе охота не работает, а за мобами герой уходит далеко, так что место выбирай по уровню."
+        "У новых героев автоподбор включён. Воин бьёт и оружием, маг с атакующим заклинанием бережёт дистанцию. При нехватке маны восстанови MP.",
+        "Для охоты выйди из города. Respectful Hunting пропускает занятых мобов. Запуск и остановка доступны в меню и по Alt+Q."
     ]],
     ["Разговор", [
         "Эти слова услышат боты рядом с тобой. Пиши и своими словами, по-русски.",
@@ -68,10 +67,12 @@ const TABS: [string, (string | Row_T)[]][] = [
         "Одному боту: \"Имя го в пати. Торговый чат с 20 уровня: +куплю Bastard Sword или +продам Bastard Sword.",
         "Осторожно, есть обманщики. Второе окно обмена проверяй заново, считай нули и не отдавай вещь «на заточку». «Трейд сломан, кинь адену на землю» всегда обман."
     ]],
-    ["Фишки", [
+    ["Город", [
+        { label: "GM Shop", note: "Твой ранг, оружие, броня, соски и стрелы. Find shop отметит торговца на радаре.", window: "shop" },
+        { label: "Бафы", note: "Бесплатно на час. Basic работает вне боя, Town добавляет песни и танцы у бафера.", window: "buffer" },
+        "Для мага выбери Mage. Fighter усиливает удары, Archer повышает точность, Tank даёт защиту. Новые эффекты могут заменить похожие.",
         { label: "Рейд-босс", note: "Пойти на босса с группой ботов. Нажимай в городе, команда .raid", text: ".raid" },
         { label: "Лавки рядом", note: "Поиск по вывескам всех торговцев вокруг, Alt+S", window: "stores" },
-        { label: "GM-шоп", note: "Оружие, броня и расходники за адену", window: "shop" },
         { label: "Атлас монстров", note: "Кто где живёт и что роняет, Alt+L", window: "atlas" },
         { label: "Карта", note: "Мир, города и группа, Alt+M", window: "map" },
         { label: "Сменить пароль", note: "Команда .changepassword", text: ".changepassword" },
@@ -103,6 +104,8 @@ export class NCBotsWnd { // Our own window: living bots can be called and led, a
     public onWindow: (window: BotsWindow_T) => void = null;
     public getLevel: () => number = null;
     public getHunt: () => string = null;
+    public isHunting: () => boolean = null;
+    public onHuntToggle: () => void = null;
     public onHuntReset: () => void = null;
     protected readonly tabs: HTMLElement[];
     protected readonly list: HTMLElement;
@@ -111,11 +114,12 @@ export class NCBotsWnd { // Our own window: living bots can be called and led, a
     protected callTime = -Infinity;
     protected tab = 0;
     protected hunt: HTMLElement = null;
+    protected huntAction: HTMLElement = null;
 
     public constructor(protected readonly layer: NDomLayer) {
         this.element = layer.createWindow(0, 0, WIDTH, HEIGHT);
         this.element.hidden = true;
-        NCFrameCtrl.createDOM(layer, this.element, WIDTH, "Боты и фишки", false, () => this.setVisible(false));
+        NCFrameCtrl.createDOM(layer, this.element, WIDTH, "Боты, охота и город", false, () => this.setVisible(false));
 
         const body = createElement(this.element, "atlas stores");
         const tabs = createElement(body, "atlas-filters");
@@ -134,6 +138,13 @@ export class NCBotsWnd { // Our own window: living bots can be called and led, a
     public setVisible(isVisible: boolean) {
         this.element.hidden = !isVisible;
         if (isVisible) this.refresh();
+    }
+
+    public showHunt() {
+        this.tab = TABS.findIndex(([title]) => title === "Автоохота");
+        this.setVisible(true);
+        this.list.scrollTop = 0;
+        this.layer.activate(this.element);
     }
 
     public onWhisper(name: string, text: string) { // a called bot comes and whispers that it waits for the invitation
@@ -162,7 +173,9 @@ export class NCBotsWnd { // Our own window: living bots can be called and led, a
 
     protected updateHunt() {
         const text = this.getHunt();
+        const label = this.isHunting() ? "Остановить охоту" : "Начать охоту";
 
+        if (this.huntAction.textContent !== label) this.huntAction.textContent = label;
         if (this.hunt.textContent !== text) this.hunt.textContent = text;
     }
 
@@ -183,11 +196,15 @@ export class NCBotsWnd { // Our own window: living bots can be called and led, a
         this.tabs.forEach((button, index) => button.classList.toggle("active", index === this.tab));
         this.hunt = null;
         list.replaceChildren();
+        if (TABS[this.tab][0] === "Автоохота") {
+            const line = createElement(list, "bots-row");
+            this.huntAction = this.createButton(line, "", () => this.onHuntToggle());
+            this.hunt = createElement(line, "bots-hunt");
+            this.updateHunt();
+        }
         if (this.tab === 0) this.showCall();
         else for (const row of TABS[this.tab][1]) this.showRow(row);
-        if (TABS[this.tab][0] === "Автоохота") {
-            this.hunt = createElement(list, "bots-hunt");
-            this.updateHunt();
+        if (this.hunt) {
             this.createButton(list, "Считать заново", () => {
                 this.onHuntReset();
                 this.updateHunt();
@@ -205,6 +222,7 @@ export class NCBotsWnd { // Our own window: living bots can be called and led, a
         const line = createElement(this.list, "bots-row");
 
         this.createButton(line, row.label, () => {
+            if (row.window || row.text?.startsWith(".play")) this.setVisible(false);
             if (row.window) this.onWindow(row.window);
             else this.onSay(row.text.replace("{level}", String(this.getLevel())), row.type ?? ALL);
         });

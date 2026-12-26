@@ -1,6 +1,7 @@
 import { serializeLibraryBlob, openLibraryFile, type LibraryBytes_T } from "./library-serializer";
 import type { LoadSettings_T } from "@l2js/engine/contracts/config";
 import { getAssetSourceId } from "../asset-source";
+import { supportsFileStorage, localCacheFull, handleLocalCacheError } from "../../browser";
 import { DECODE_CACHE_VERSION } from "../decode-version";
 import requestWebLock from "../web-lock";
 import { startLoadingStep } from "../../loading-profile";
@@ -12,16 +13,20 @@ let cacheReady: Promise<void>;
 const CACHE_TTL_DAYS = 7;
 export const CACHE_TTL_MS = CACHE_TTL_DAYS * 24 * 60 * 60 * 1000;
 
-function hasLocalCache(): boolean { return !!globalThis.isSecureContext && !!navigator.storage?.getDirectory; }
-
 export function getSharedCacheMode(settings: LoadSettings_T): SharedCacheMode_T | null { return settings.cache && settings.cache.shared || null; }
 
 export function isCacheEnabled(settings: LoadSettings_T): boolean {
-    return (hasLocalCache() || !!getSharedCacheMode(settings)) && (settings.cache === false ? false : settings.cache?.enabled ?? true);
+    return (supportsFileStorage || !!getSharedCacheMode(settings)) && (settings.cache === false ? false : settings.cache?.enabled ?? true);
 }
 
 export function isCacheWritable(settings: LoadSettings_T): boolean {
-    return isCacheEnabled(settings) && (hasLocalCache() || getSharedCacheMode(settings) === "write");
+    return isCacheEnabled(settings) && ((!localCacheFull && supportsFileStorage) || getSharedCacheMode(settings) === "write");
+}
+
+// Keep reading existing entries. Preparing a shared cache, unlike playing, requires durable writes.
+export function handleCacheWriteFailure(settings: LoadSettings_T, error: unknown) {
+    if (getSharedCacheMode(settings) === "write") throw error;
+    handleLocalCacheError(error);
 }
 
 export function getCacheVersion(settings: LoadSettings_T): number {
@@ -77,7 +82,7 @@ export async function getWritableCacheDir(settings: LoadSettings_T): Promise<Fil
 // The own copy goes first: it can hold assets that the prepared one does not have yet.
 export async function findCacheFile(settings: LoadSettings_T, read: (dir: FileSystemDirectoryHandle, shared: boolean) => Promise<File | null>): Promise<File | null> {
     for (const shared of [false, true]) {
-        if (shared ? !getSharedCacheMode(settings) : !hasLocalCache()) continue;
+        if (shared ? !getSharedCacheMode(settings) : !supportsFileStorage) continue;
 
         try {
             const file = await read(shared ? getSharedDir() : await getCacheDir(false), shared);
@@ -94,8 +99,9 @@ export async function getCacheDir(create: boolean): Promise<FileSystemDirectoryH
     const root = await navigator.storage.getDirectory();
 
     const dir = await root.getDirectoryHandle("decode-cache", { create });
-    if (!cacheReady) cacheReady = checkCacheVersion(dir);
-    await cacheReady;
+    // Even reads can be the first call after an update, when writing the version marker needs space.
+    if (!cacheReady && !localCacheFull) cacheReady = checkCacheVersion(dir).catch(handleLocalCacheError);
+    if (cacheReady) await cacheReady;
 
     return dir.getDirectoryHandle(getAssetSourceId(), { create });
 }
@@ -200,6 +206,8 @@ export async function storeCachedPackage(path: string, settings: LoadSettings_T,
                 throw error;
             }
         });
+    } catch (error) {
+        handleCacheWriteFailure(settings, error);
     } finally {
         finish();
     }

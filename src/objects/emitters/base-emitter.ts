@@ -2507,7 +2507,7 @@ type Fade_T = { time: number; color: THREE.Vector4; };
 type FadeSettings_T = { fadeIn: Fade_T; fadeOut: Fade_T; };
 type Range3_T = { min: THREE.Vector3, max: THREE.Vector3 };
 type ChangesOverTime_T = { scale?: { times: number[], values: number[] }; };
-type PendingEmitterSound_T = { soundName: string, dataUri?: string, position: [number, number, number], volume: number, pitch: number, refDistance: number, maxDistance: number };
+type PendingEmitterSound_T = { soundName: string, dataUri?: IParticleSoundDecodeInfo["dataUri"], position: [number, number, number], volume: number, pitch: number, refDistance: number, maxDistance: number };
 
 function __break__(): boolean {
     debugger;

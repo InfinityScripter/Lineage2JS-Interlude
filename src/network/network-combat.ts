@@ -24,6 +24,7 @@ const FERRY_SOUNDS = new Set(["itemsound.ship_arrival_departure", "itemsound.shi
 const FISHING = 1312, PUMPING = 1313, REELING = 1314;
 const GROUND_CAST_STYLE = 12;
 const FISHING_REQUEST_TIMEOUT = 5000;
+const POSTURE_DURATION_MS = 2500; // Player.sitDown and standUp reject changes until their animation task completes.
 const FISHING_REFUSALS = new Set([SystemMessage_T.FishingPoleNotEquipped, SystemMessage_T.BaitOnHookBeforeFishing, SystemMessage_T.CannotFishUnderWater, SystemMessage_T.CannotFishOnBoat, SystemMessage_T.CannotFishHere, SystemMessage_T.CannotFishWhileUsingRecipeBook]);
 
 const tmpEarthquakePosition = new Vector3();
@@ -42,6 +43,7 @@ type TargetRestore_T = { targetId: number, previousId: number, expires: number }
 type FishingRequest_T = { owner: symbol, cancel: boolean, timeout: number, expired: boolean, ambiguous: boolean };
 
 export class NetworkCombat {
+    public lastTargetDeath = -Infinity;
     protected readonly incomingAttacks = new Map<number, IncomingAttack_T>();
     protected servitorAttackRequest: ServitorAttackRequest_T = null;
     protected targetRestore: TargetRestore_T = null;
@@ -284,7 +286,15 @@ export class NetworkCombat {
         if (isTransient && visual?.transientRejected) this.stopSkill(caster.objectId);
 
         if (!skill.visual) {
-            const [loaded, loadedTarget] = await Promise.all([visual ? { ...skill, visual } : asset.loadPawnSkill(actor, cast.id, cast.level, isTransient), targetActor || target?.actorReady]);
+            const pending = visual ? { ...skill, visual } : asset.loadPawnSkill(actor, cast.id, cast.level, isTransient).catch((error): null => {
+                console.warn(`[network] failed to load skill '${cast.id}:${cast.level}'`, error);
+                // Only release the local cast that started this request. A newer cast may already be playing.
+                if (!isTransient && caster.skill === cast && caster.actor === actor && !caster.isRemoved &&
+                    this.network.actors.objects.get(caster.objectId) === caster && request === asset.getPawnSkillRequest(actor))
+                    this.stopSkill(caster.objectId);
+                return null;
+            });
+            const [loaded, loadedTarget] = await Promise.all([pending, targetActor || target?.actorReady]);
 
             if (!loaded || !loadedTarget || this.network.actors.getActionTarget(targetObjectId) !== loadedTarget ||
                 !isTransient && (caster.skill !== cast || request !== asset.getPawnSkillRequest(actor)) ||
@@ -402,8 +412,10 @@ export class NetworkCombat {
         if (!object) return;
 
         object.isDead = true;
+        if (objectId === this.network.getTargetId()) this.lastTargetDeath = performance.now();
         this.incomingAttacks.delete(objectId);
         if (objectId === this.network.actors.userId) {
+            this.network.ui.setHunting(false);
             this.cancelPluginServitorSelection(false);
             this.network.plugins.stop(false);
         }
@@ -561,6 +573,10 @@ export class NetworkCombat {
         object.pendingVehicleMove = null;
 
         if (object.waitType === waitType) return;
+
+        if (object.kind === "user" && (waitType === GamePackets.WaitType_T.WT_SITTING ||
+            waitType === GamePackets.WaitType_T.WT_STANDING && object.waitType === GamePackets.WaitType_T.WT_SITTING))
+            object.postureBusyUntil = performance.now() + POSTURE_DURATION_MS;
 
         if (waitType === GamePackets.WaitType_T.WT_SITTING && object.kind === "user") object.pendingRotation = null;
         object.pendingAttack = null;
@@ -928,6 +944,7 @@ export class NetworkCombat {
     }
 
     public leaveWorld() {
+        this.lastTargetDeath = -Infinity;
         this.cancelPluginServitorSelection(false);
         this.incomingAttacks.clear();
         this.targetRestore = null;

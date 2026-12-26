@@ -101,15 +101,19 @@ export type DecodeSkeletalMeshMessage_T = {
     includeAnimations: boolean;
 };
 
-export type DecodeEffectTemplatesMessage_T = {
+export type EffectTemplateOptions_T = {
+    requiredSounds?: boolean;
+    staticMeshPaths?: string[];
+    releasePackages?: boolean;
+};
+
+export type DecodeEffectTemplatesMessage_T = EffectTemplateOptions_T & {
     type: "decodeEffectTemplates";
     requestId: number;
     settings: LoadSettings_T;
     classPaths: string[];
     soundPaths: string[];
     scriptClassPaths: string[];
-    requiredSounds: boolean;
-    staticMeshPaths?: string[];
 };
 
 export type CharGroupsMessage_T = { type: "charGroups"; requestId: number; settings: LoadSettings_T; names?: string[]; };

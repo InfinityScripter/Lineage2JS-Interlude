@@ -5,7 +5,7 @@ import { restorePackageAssets } from "./package-cache";
 import requestWebLock from "../web-lock";
 import { startLoadingStep } from "../../loading-profile";
 import { isFirefox } from "../../browser";
-import { CACHE_TTL_MS, isCacheEnabled, isCacheWritable, getCacheVersion, hashSettings, getCacheDir, getWritableCacheDir, findCacheFile, getSharedCacheMode, writeCacheBytes } from "./cache-storage";
+import { CACHE_TTL_MS, isCacheEnabled, isCacheWritable, getCacheVersion, hashSettings, getCacheDir, getWritableCacheDir, findCacheFile, getSharedCacheMode, writeCacheBytes, handleCacheWriteFailure } from "./cache-storage";
 
 const ASSET_CATALOGS = ["npc_runtime", "skill_visuals", "effect_templates", "character_effects", "character_sounds", "character_equipment", "character_parts"];
 const COPY_SIZE = 32 * 1024 * 1024;
@@ -138,6 +138,9 @@ export async function storeCachedLibraryDurable(sectorName: string, settings: Lo
 
             return bytes instanceof Blob ? bytes.size : bytes.byteLength;
         });
+    } catch (error) {
+        handleCacheWriteFailure(settings, error);
+        return 0;
     } finally {
         finish();
     }

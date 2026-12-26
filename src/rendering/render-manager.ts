@@ -1,4 +1,5 @@
 import type { PawnCrowdMesh } from "../objects/pawn-crowd";
+import { showGraphicsStatus } from "./graphics-status";
 import ScreenFadeComponent from "./components/screen-fade-component";
 import ViewShakeComponent from "./components/view-shake-component";
 import SkillLightProbe from "./skill-light-probe";
@@ -353,7 +354,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
                 alpha: true,
             });
         } catch (error) {
-            document.body.dataset.gpuUnavailable = "";
+            showGraphicsStatus("unavailable");
             throw error;
         }
 
@@ -406,6 +407,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
             onSectorReady: sector => this.worldVisibility.addSector(sector)
         });
         this.renderer.domElement.addEventListener("webglcontextlost", () => {
+            showGraphicsStatus("lost");
             this.terrainDecorationBatcher.clear();
             this.particleBatcher.onContextLost();
         });
@@ -416,6 +418,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
             this.sectorWarmup.onContextRestored();
             this.installWorldRenderListSort();
             this.needsUpdate = true;
+            showGraphicsStatus("ready");
         });
         this.setBatchAngleCulling(5);
         this.setPortalCulling(true);
@@ -2020,7 +2023,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
             effects.length = 0;
             this.retainedSkillVisuals.delete(visual);
         }
-        this.isRenderingFrame = this.isRendering && (this.isPersistentRendering || this.needsUpdate);
+        this.isRenderingFrame = this.isRendering && (this.isPersistentRendering || this.needsUpdate) && !this.renderer.getContext().isContextLost();
 
         if (!this.isRenderingFrame) return;
 

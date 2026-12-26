@@ -123,3 +123,12 @@
 .bots-role { display: flex; gap: 2px; > :first-child { flex: 1; } &.active > .atlas-button { color: #ffd76a; border-color: #b59a5b; } }
 .bots-call { width: 100%; margin: 6px 0; padding: 6px; color: #ffd76a; }
 .bots-hunt { padding: 6px 2px; color: #7dea6a; }
+
+.touch-mode .atlas {
+    font-size: 14px;
+    .atlas-row, .atlas-button { min-height: 44px; }
+    .atlas-button { padding: 4px; }
+    .bots-row > .atlas-button { width: 144px; }
+    .bots-role .atlas-button { min-width: 32px; }
+    .atlas-filters { gap: 2px; }
+}

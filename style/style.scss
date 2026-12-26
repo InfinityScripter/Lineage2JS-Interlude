@@ -111,14 +111,54 @@ body {
     &[data-gpu-unavailable] > .loading-progress, &[data-gpu-unavailable] > .loading-error { display: none; }
 
     .gpu-error {
-        display: none;
-        width: 100%;
-        height: 100%;
+        position: fixed;
+        inset: 0;
+        z-index: 10002;
+        box-sizing: border-box;
+        padding: max(12px, env(safe-area-inset-top)) env(safe-area-inset-right) max(12px, env(safe-area-inset-bottom)) env(safe-area-inset-left);
+        overflow: auto;
+        overscroll-behavior: contain;
+        touch-action: pan-y;
+
+        button { min-height: 46px; }
+        button[hidden] { display: none; }
     }
 
     &[data-gpu-unavailable] > viewport { display: none; }
 
-    viewport.sector-precache, viewport.asset-source, &[data-gpu-unavailable] > .gpu-error {
+    .touch-resume {
+        position: fixed;
+        z-index: 9999;
+        left: 50%;
+        top: max(10px, env(safe-area-inset-top));
+        transform: translateX(-50%);
+        width: max-content;
+        max-width: 80vw;
+        min-height: 48px;
+        padding: 8px 18px;
+        border: 1px solid #d5bd85;
+        border-radius: 6px;
+        background: #261e16;
+        color: #fff0c8;
+        font: 15px/1.3 L2Tahoma, Tahoma, sans-serif;
+        touch-action: manipulation;
+    }
+
+    viewport.asset-source {
+        box-sizing: border-box;
+        padding: max(8px, env(safe-area-inset-top)) env(safe-area-inset-right) max(8px, env(safe-area-inset-bottom)) env(safe-area-inset-left);
+        overflow: auto;
+        overscroll-behavior: contain;
+        align-content: safe center;
+        height: 100dvh;
+        touch-action: pan-y;
+
+        [hidden] { display: none; }
+        summary { cursor: pointer; }
+        pre { overflow-wrap: anywhere; }
+    }
+
+    viewport.sector-precache, viewport.asset-source, .gpu-error:not([hidden]) {
         display: grid;
         place-items: center;
         background: #0c0c0c;

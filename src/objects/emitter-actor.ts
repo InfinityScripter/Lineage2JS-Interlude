@@ -14,7 +14,7 @@ import type { IRotatingDecodeInfo } from "@l2js/engine/contracts/mesh";
 
 const tmpScriptLocation = new Vector3();
 
-type EmitterSpawnSound_T = IEmitterSpawnSoundDecodeInfo & { dataUris: string[] };
+type EmitterSpawnSound_T = IEmitterSpawnSoundDecodeInfo & { dataUris: (string | Uint8Array | Blob)[] };
 
 export class EmitterActor extends GameObject {
     public actorUuid: string;

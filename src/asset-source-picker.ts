@@ -1,11 +1,17 @@
 import { clientDownloadUrl } from "./build-settings";
-import fetchAsset, { findCabinetHeader, findInstallCore, getAssetFiles, selectAssetFiles, setServedAssets, type AssetFiles_T } from "./assets/asset-source";
+import { initializeFileStorage } from "./browser";
+import { prepareClientPack, readClientPack } from "./assets/client-pack";
+import fetchAsset, { findCabinetHeader, findInstallCore, getAssetFiles, getServedAssets, selectAssetFiles, setServedAssets, type AssetFiles_T } from "./assets/asset-source";
 import DecodeWorkerClient from "./assets/decode-worker/decode-worker-client";
 import decodeIcon from "./assets/decoders/icon-decoder";
 import type { HTMLViewportElement_T } from "./rendering/render-manager";
 
 type SystemImport_T = { handle: FileSystemDirectoryHandle; files: AssetFiles_T; path: string; core: File; paths: Set<string>; };
 type SystemCache_T = { path: string; coreSize: number; coreModified: number; files: AssetFiles_T; };
+type StoredDirectory_T = FileSystemDirectoryHandle & {
+    queryPermission(options: { mode: "read" }): Promise<PermissionState>;
+    requestPermission(options: { mode: "read" }): Promise<PermissionState>;
+};
 
 export function canRefreshSystem() {
     const files = getAssetFiles();
@@ -17,7 +23,16 @@ function openHandleStore(mode: IDBTransactionMode) {
         const request = indexedDB.open("asset-source", 1);
 
         request.onupgradeneeded = () => request.result.createObjectStore("handles");
-        request.onsuccess = () => resolve(request.result.transaction("handles", mode).objectStore("handles"));
+        request.onsuccess = () => {
+            try {
+                resolve(request.result.transaction("handles", mode).objectStore("handles"));
+            } catch (error) {
+                reject(error);
+            } finally {
+                request.result.close();
+            }
+        };
+        request.onblocked = () => reject(new Error("Directory storage is busy."));
         request.onerror = () => reject(request.error);
     });
 }
@@ -43,15 +58,26 @@ async function readDirectory(handle: any, path: string, files: AssetFiles_T): Pr
 }
 
 async function saveDirectory(handle: FileSystemDirectoryHandle, system?: SystemCache_T) {
-    const store = await openHandleStore("readwrite");
+    try {
+        const store = await openHandleStore("readwrite");
 
-    await new Promise<void>((resolve, reject) => {
-        store.transaction.oncomplete = () => resolve();
-        store.transaction.onabort = () => reject(store.transaction.error);
-        store.put(handle, "directory");
-        if (system) store.put(system, "system");
-        else store.delete("system");
-    });
+        await new Promise<void>((resolve, reject) => {
+            store.transaction.oncomplete = () => resolve();
+            store.transaction.onabort = () => reject(store.transaction.error);
+            try {
+                store.put(handle, "directory");
+                if (system) store.put(system, "system");
+                else store.delete("system");
+            } catch (error) {
+                // A synchronous clone error does not roll back an already queued directory write.
+                store.transaction.abort();
+                reject(error);
+            }
+        });
+    } catch (error) {
+        // The files were already validated. Only remembering the selection is optional.
+        console.warn("Could not remember the game folder for the next visit.", error);
+    }
 }
 
 function hasSystemFiles(path: string, files: AssetFiles_T) {
@@ -129,20 +155,28 @@ async function validateAssetFiles(files: AssetFiles_T): Promise<void> {
 }
 
 export async function pickAssetSource(): Promise<void> {
+    await initializeFileStorage();
     const servedResponse = await fetch("served-assets.json", { cache: "no-store" });
 
     if (servedResponse.ok) setServedAssets(await servedResponse.json());
     else if (servedResponse.status !== 404) throw new Error(`served-assets.json: ${servedResponse.statusText}`);
 
     const url = new URL(location.href);
-    if (!url.searchParams.has("diskAssets") && (await fetch("asset-list.json", { method: "HEAD" })).ok) {
-        await updateAssetIcon();
-        return;
+    if (!url.searchParams.has("diskAssets")) {
+        if (document.documentElement.hasAttribute("data-pack-ready")) {
+            // The page server already checked the pack. Never fall back to whole downloads or a folder prompt here.
+            const { readParts, parts, files, version } = getServedAssets();
+            if (!servedResponse.ok || !version || !readParts || !parts?.sizes["system/core.u"] || !parts.sizes["system/engine.u"] || Object.keys(files).length)
+                throw new Error("Invalid hosted game pack manifest.");
+            return;
+        }
+        if ((await fetch("asset-list.json", { method: "HEAD" })).ok) {
+            await updateAssetIcon();
+            return;
+        }
     }
 
     const hasDirectoryPicker = "showDirectoryPicker" in window;
-    const store = hasDirectoryPicker ? await openHandleStore("readonly") : null;
-    const [stored, systemCache] = store ? await Promise.all([awaitRequest(store.get("directory")), awaitRequest(store.get("system"))]) : [];
     const refresh = url.searchParams.has("refreshSystem");
 
     if (refresh) {
@@ -151,14 +185,21 @@ export async function pickAssetSource(): Promise<void> {
     }
 
     let storedError = "";
+    let stored: StoredDirectory_T;
+    let systemCache: SystemCache_T;
     let pending: SystemImport_T = null;
 
-    if (stored && await stored.queryPermission({ mode: "read" }) === "granted") {
+    if (hasDirectoryPicker && !url.searchParams.has("phone") && !url.searchParams.has("chooseFiles")) {
         try {
-            pending = await selectDirectory(stored, systemCache, refresh);
-            if (!pending) return;
+            const store = await openHandleStore("readonly");
+            [stored, systemCache] = await Promise.all([awaitRequest(store.get("directory")), awaitRequest(store.get("system"))]);
+            if (stored && await stored.queryPermission({ mode: "read" }) === "granted") {
+                pending = await selectDirectory(stored, systemCache, refresh);
+                if (!pending) return;
+            }
         } catch (e) {
-            storedError = `Could not load game files from '${stored.name}': ${(e as Error).message}\nChoose another Lineage II client or installer folder.`;
+            if (stored) storedError = `Could not load game files from '${stored.name}': ${(e as Error).message}\nChoose another Lineage II client or installer folder.`;
+            else console.warn("Could not read the previous folder. Choose game files again.", e);
         }
     }
 
@@ -167,7 +208,34 @@ export async function pickAssetSource(): Promise<void> {
     const storageWarning = document.querySelector<HTMLElement>(".storage-warning");
 
     viewport.classList.add("asset-source");
-    viewport.innerHTML = `<main><h1>Game files</h1><p>Select an installed Lineage II folder, or an InstallShield installer folder (data1.hdr, data1.cab, data2.cab, ...).</p>${hasDirectoryPicker ? "" : `<p class="browser-notice">This browser can't remember the folder between launches. On Brave enable <code>brave://flags/#file-system-access-api</code>, otherwise use Chrome, Edge, Opera or Vivaldi.</p>`}${storageWarning.hidden ? "" : storageWarning.outerHTML}<div>${stored ? `<button class="continue">Continue with ${stored.name}</button>` : ""}<button class="choose">Choose folder</button>${clientDownloadUrl ? `<a class="client-download" href="${clientDownloadUrl}">Client download</a>` : ""}</div><pre></pre></main>`;
+    const canPickFolder = "webkitdirectory" in HTMLInputElement.prototype;
+    viewport.innerHTML = `<main>
+        <h1>Game files</h1>
+        <p>Select your Interlude folder, installer folder or .l2pack file. Game files stay on your device.</p>
+        ${hasDirectoryPicker ? "" : '<p class="browser-notice">Choose the folder or file again each time you play.</p>'}
+        ${storageWarning.hidden ? "" : storageWarning.outerHTML}
+        <div>
+            ${stored ? '<button class="continue"></button>' : ""}
+            <button class="choose">Choose folder</button>
+            <button class="open-pack">Open .l2pack file</button>
+            ${clientDownloadUrl ? '<a class="client-download">Client download</a>' : ""}
+        </div>
+        <p class="checking" role="status" hidden>Checking game files…</p>
+        <pre role="alert"></pre>
+        <details class="phone-pack">
+            <summary>Prepare a file for a phone</summary>
+            <p>On a computer select the installed game folder, save the file, then move it to Files on your phone. The file is as large as the game.</p>
+            <button class="prepare-pack">Select folder to pack</button>
+            <a hidden download="Interlude.l2pack">Save Interlude.l2pack</a>
+        </details>
+    </main>`;
+    if (clientDownloadUrl) viewport.querySelector<HTMLAnchorElement>(".client-download").href = clientDownloadUrl;
+    if (!canPickFolder) {
+        viewport.querySelector<HTMLButtonElement>(".prepare-pack").hidden = true;
+        viewport.querySelector<HTMLButtonElement>(".choose").hidden = !hasDirectoryPicker;
+    }
+    if (stored) viewport.querySelector(".continue").textContent = `Continue with ${stored.name}`;
+    if (url.searchParams.has("phone")) viewport.querySelector("details").open = true;
 
     const errors = viewport.querySelector("pre");
 
@@ -176,12 +244,18 @@ export async function pickAssetSource(): Promise<void> {
     await new Promise<void>(resolve => {
         const choose = viewport.querySelector<HTMLButtonElement>("button.choose");
         const input = document.createElement("input");
+        const pack = document.createElement("input");
+        const folder = document.createElement("input");
+        const download = viewport.querySelector<HTMLAnchorElement>(".phone-pack a");
+        const checking = viewport.querySelector<HTMLElement>(".checking");
         const system = document.createElement("button");
         const notice = document.createElement("p");
         let selecting = false;
 
         input.type = "file";
         input.webkitdirectory = true;
+        pack.type = folder.type = "file";
+        folder.webkitdirectory = true;
         system.className = "choose-system";
         system.textContent = "Choose System folder";
         notice.className = "browser-notice";
@@ -193,11 +267,12 @@ export async function pickAssetSource(): Promise<void> {
             system.focus();
         }
 
-        async function select(selectFiles: () => Promise<void | SystemImport_T>) {
+        async function select(selectFiles: () => Promise<void | SystemImport_T>, preparing = false) {
             if (selecting) return;
 
             const controls = viewport.querySelectorAll("button");
             selecting = true;
+            checking.hidden = false;
             controls.forEach(control => control.disabled = true);
             errors.textContent = "";
 
@@ -206,12 +281,16 @@ export async function pickAssetSource(): Promise<void> {
                 if (result) {
                     pending = result;
                     showSystemPicker();
-                } else resolve();
+                } else if (!preparing) {
+                    if (download.href) URL.revokeObjectURL(download.href);
+                    resolve();
+                }
             } catch (e) {
                 if ((e as Error).name !== "AbortError")
                     errors.textContent = `Could not load the selected game files: ${(e as Error).message}`;
             } finally {
                 selecting = false;
+                checking.hidden = true;
                 controls.forEach(control => control.disabled = false);
             }
         }
@@ -225,6 +304,28 @@ export async function pickAssetSource(): Promise<void> {
         if (hasDirectoryPicker) choose.onclick = () => select(async () => selectDirectory(await (window as any).showDirectoryPicker({ id: "lineage2", mode: "read" }), null, refresh));
         if (pending) showSystemPicker();
 
+        viewport.querySelector<HTMLButtonElement>(".open-pack").onclick = () => {
+            pack.value = "";
+            pack.click();
+        };
+        pack.onchange = () => {
+            if (pack.files.length) void select(async () => validateAssetFiles(await readClientPack(pack.files[0])));
+        };
+        viewport.querySelector<HTMLButtonElement>(".prepare-pack").onclick = () => {
+            folder.value = "";
+            folder.click();
+        };
+        folder.onchange = () => {
+            if (!folder.files.length) return;
+            void select(async () => {
+                if (download.href) URL.revokeObjectURL(download.href);
+                download.hidden = true;
+                const blob = prepareClientPack(folder.files);
+                download.href = URL.createObjectURL(blob);
+                download.hidden = false;
+                download.focus();
+            }, true);
+        };
         input.onchange = () => select(() => pending ? importSystem(pending, input.files) : validateAssetFiles(Array.from(input.files, file => [file.webkitRelativePath, file])));
         (hasDirectoryPicker ? system : choose).onclick = () => {
             input.value = "";

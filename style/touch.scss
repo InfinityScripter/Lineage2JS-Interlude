@@ -29,6 +29,12 @@
     }
 
     .ndom-layer { touch-action: none; }
+    .ndom-drag > [aria-label="Close"],
+    .ndom-drag > [aria-label="Minimize"] {
+        scale: 1.65;
+        transform-origin: 75% top;
+    }
+    .ndom-drag:has([aria-label="Close"]) > [aria-label="Minimize"] { translate: -12px 0; }
     .loading-progress > div { height: auto; min-height: 12.5%; padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
     .ndom-selectable { user-select: none; }
 }
@@ -161,6 +167,11 @@
 
     > .is-pressed { filter: brightness(1.5); }
     > .is-drop { box-shadow: 0 0 0 2px #ffcf5a, 0 0 10px #ffcf5a; }
+}
+
+input.ndom-input.touch-message {
+    font: 18px/1.2 L2Tahoma, Tahoma, sans-serif;
+    padding: 0 8px;
 }
 
 .ndom-chat-compact {

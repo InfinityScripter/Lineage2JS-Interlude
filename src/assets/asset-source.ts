@@ -4,7 +4,13 @@ import type CabinetFileReader from "./cabinet-file-reader";
 import { startLoadingStep } from "../loading-profile";
 
 export type AssetFiles_T = [string, File][];
-export type ServedAssets_T = { files: Record<string, string>; version: string; fallbacks?: string[]; readParts?: boolean; };
+export type ServedAssets_T = {
+    files: Record<string, string>;
+    version: string;
+    fallbacks?: string[];
+    readParts?: boolean;
+    parts?: { modified: number; sizes: Record<string, number> };
+};
 
 type AssetEntry_T = { path: string; file?: File; read(): Promise<Blob | Uint8Array>; open?(): Promise<CabinetFileReader>; };
 
@@ -108,7 +114,13 @@ export function setServedAssets(assets: ServedAssets_T) {
     if (!Array.isArray(fallbacks) || fallbacks.some(key => typeof key !== "string" || !Object.prototype.hasOwnProperty.call(assets.files, key)))
         throw new Error(`Invalid served asset fallbacks.`);
 
+    const parts = assets.parts;
+    if (parts !== undefined && (!parts || !Number.isSafeInteger(parts.modified) || !parts.sizes || typeof parts.sizes !== "object" || Array.isArray(parts.sizes) ||
+        Object.values(parts.sizes).some(size => !Number.isSafeInteger(size) || size <= 0)))
+        throw new Error("Invalid game file index.");
+
     servedAssets = { files: Object.assign(Object.create(null), assets.files), version: assets.version, fallbacks: fallbacks.slice(), readParts: assets.readParts === true };
+    if (parts) servedAssets.parts = { modified: parts.modified, sizes: Object.assign(Object.create(null), parts.sizes) };
     servedFallbacks = new Set(fallbacks);
 }
 export function isServedAsset(path: string) { return !!getServedPath(path.replace(/^\/?assets\//, "").toLowerCase()); }

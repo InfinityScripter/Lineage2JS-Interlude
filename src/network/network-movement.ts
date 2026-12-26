@@ -392,7 +392,7 @@ export class NetworkMovement {
         if (isRecovering) asset.setStreaming(render, true);
 
         const sector = render.getSector(render.player.position);
-        const isLoading = isRecovering || !sector || !sector.staticMeshGroup || !render.isSectorWarm(sector); // LoadTeleportMap 0x10567fa0 only loads, with progress, a destination sector that is not resident
+        const isLoading = isRecovering || !sector || !sector.hasFinishedLoading || !sector.staticMeshGroup || !render.isSectorWarm(sector); // LoadTeleportMap 0x10567fa0 only loads, with progress, a destination sector that is not resident
 
         render.cutCamera();
 
@@ -401,7 +401,9 @@ export class NetworkMovement {
             render.setZoneMusicEnabled(false);
             this.network.ui.showLoading(true);
 
-            await waitForAreaLoad(asset, render, () => this.network.actors.inWorld && generation === this.network.actors.teleportGeneration, USE_VERY_NARROW_FOG_FOR_TELEPORT ? 1 : undefined);
+            await this.network.session.waitForWorld(waitForAreaLoad(asset, render,
+                () => this.network.actors.inWorld && generation === this.network.actors.teleportGeneration,
+                USE_VERY_NARROW_FOG_FOR_TELEPORT ? 1 : undefined));
 
             if (!this.network.actors.inWorld || generation !== this.network.actors.teleportGeneration) return;
             if (isRecovering) this.network.actors.resumeWorld(render.getSector(render.player.position));

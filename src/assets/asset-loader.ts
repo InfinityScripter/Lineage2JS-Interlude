@@ -214,7 +214,9 @@ export class AssetLoader extends AAssetLoader<APackage, UCorePackage, UEnginePac
 
     public hasPackage(pkgName: string, impType: string): boolean { return super.hasPackage(pkgName, getPackageType(impType)); }
 
-    public getPackage(...args: any[]): any { return args.length === 1 ? super.getPackage(args[0]) : super.getPackage(args[0], getPackageType(args[1])); }
+    public getPackage<T extends string>(name: T, impType?: string) {
+        return arguments.length === 1 ? super.getPackage(name) : super.getPackage(name, getPackageType(impType));
+    }
 
     public async load<T extends APackage = APackage>(pkg: T): Promise<T> {
         const packages = await this.loadPackageDependencies(pkg);

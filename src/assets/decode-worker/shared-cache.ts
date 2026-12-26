@@ -5,11 +5,15 @@ export type SharedCacheMode_T = "read" | "write";
 const PART_SIZE = 32 * 1024 * 1024;
 
 export async function detectSharedCache(): Promise<SharedCacheMode_T | null> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4000);
     try {
-        const response = await fetch("cache/", { cache: "no-store" });
+        const response = await fetch("cache/", { cache: "no-store", signal: controller.signal });
         return response.ok ? (await response.json()).mode : null;
     } catch {
         return null;
+    } finally {
+        clearTimeout(timeout);
     }
 }
 
@@ -49,11 +53,14 @@ export class SharedFile {
 
     public readSync(): ArrayBuffer {
         if (!this.size) return new ArrayBuffer(0);
-        const request = new XMLHttpRequest();
-        request.open("GET", this.address, false);
-        request.responseType = "arraybuffer";
-        request.send();
-        return this.check(request.response, request.status);
+        for (let attempt = 0; ; attempt++) {
+            const request = new XMLHttpRequest();
+            request.open("GET", this.address, false);
+            request.responseType = "arraybuffer";
+            request.send();
+            if (!attempt && [502, 503, 504].includes(request.status) && request.getResponseHeader("Retry-After") === null) continue;
+            return this.check(request.response, request.status);
+        }
     }
 }
 

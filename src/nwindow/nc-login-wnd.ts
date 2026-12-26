@@ -1,6 +1,9 @@
 import NDomLayer from "./ndom";
 import NCAuthWnd from "./nc-auth-wnd";
+import { hasTouchLayout } from "../touch/touch-mode";
 import NCLoginFunctionWnd from "./nc-login-function-wnd";
+import type { ReturnState } from "../network/network-session";
+import { useRussian } from "../preferences";
 
 const TEX_LOGO = "L2Font-e.start_logo-e"; // localization.ini [English] English_LogoTexture / English_MiniLogoTexture (read at 0x1009f7e0).
 const TEX_MINI_LOGO = "L2Font-e.mini_logo-e";
@@ -16,6 +19,7 @@ export class NCLoginWnd { // NCLoginWnd: NCGodWnd::OnCreate 0x100910a0 places it
 
     protected readonly layer: NDomLayer;
     protected readonly logo: HTMLDivElement;
+    protected reconnect: HTMLElement = null;
 
     public constructor(layer: NDomLayer) {
         this.layer = layer;
@@ -26,6 +30,7 @@ export class NCLoginWnd { // NCLoginWnd: NCGodWnd::OnCreate 0x100910a0 places it
 
         this.auth = new NCAuthWnd(layer, this.element);
         this.loginFunction = new NCLoginFunctionWnd(layer, this.element);
+        this.loginFunction.element.classList.add("ndom-login-menu");
 
         this.auth.onLogin = (account, password) => { if (this.onLogin) this.onLogin(account, password); };
         this.auth.onExit = () => { if (this.onExit) this.onExit(); };
@@ -42,8 +47,40 @@ export class NCLoginWnd { // NCLoginWnd: NCGodWnd::OnCreate 0x100910a0 places it
 
     public setVisible(isVisible: boolean, isAuthVisible: boolean = isVisible) { // Slot 75 0x1009e780: login mode shows Auth and Function; server selection keeps the logos and Function.
         this.element.hidden = !isVisible;
-        this.auth.setVisible(isAuthVisible);
-        this.loginFunction.setVisible(isVisible);
+        this.auth.setVisible(isAuthVisible && !this.reconnect);
+        this.loginFunction.setVisible(isVisible && !this.reconnect && (isAuthVisible || !hasTouchLayout()));
+    }
+
+    public setReconnect(name: string, state: ReturnState, resume: () => void, cancel: () => void) {
+        if (!name) {
+            this.reconnect?.remove();
+            this.reconnect = null;
+            return;
+        }
+        const ru = useRussian();
+        const labels = ru ? {
+            ready: "Связь прервалась", connecting: "Подключаемся…", waiting: "Ждём выхода героя из игры…", retry: "Нет связи с сервером"
+        } : {
+            ready: "Connection lost", connecting: "Reconnecting…", waiting: "Waiting for your character to log out…", retry: "Server unavailable"
+        };
+        if (!this.reconnect) {
+            const card = this.reconnect = document.createElement("section");
+            const status = document.createElement("span"), hero = document.createElement("strong");
+            const back = document.createElement("button"), change = document.createElement("button");
+            card.className = "touch-reconnect";
+            status.setAttribute("role", "status");
+            hero.textContent = name;
+            back.type = change.type = "button";
+            back.onclick = resume;
+            change.onclick = cancel;
+            change.textContent = ru ? "Сменить аккаунт" : "Switch account";
+            card.append(status, hero, back, change);
+            this.element.appendChild(card);
+        }
+        const back = this.reconnect.querySelector("button");
+        this.reconnect.querySelector("span").textContent = labels[state];
+        back.disabled = state === "connecting" || state === "waiting";
+        back.textContent = state === "retry" ? (ru ? "Повторить" : "Try again") : (ru ? "Вернуться в игру" : "Return to game");
     }
 
     public setBusy(isBusy: boolean) { this.auth.setBusy(isBusy); }

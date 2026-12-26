@@ -1,9 +1,26 @@
-import { BufferAttribute, CompressedArrayTexture, CompressedTexture, Material } from "three";
+import { BufferAttribute, CompressedArrayTexture, CompressedTexture, type CompressedTextureMipmap, Material } from "three";
 import { getCanonicalStaticMaterialKey } from "./material-decoder";
 import { isTouchMode } from "../../touch/touch-mode";
 import { copyTextureFiltering, copyTextureLOD, getTextureLODBounds } from "../../materials/texture-settings";
 
 type TextureEntry_T = { index: number; material: Material; texture: CompressedTexture };
+
+// Only the packed copy is disposable. Three reads these mips again after a WebGL context restore.
+// Keep the original compressed views, not the materials or two full copies of the texture array.
+function phoneMip(width: number, height: number, packed: Uint8Array, layers: ArrayLike<number>[]) {
+    return {
+        width, height,
+        get data() {
+            if (!packed) {
+                const stride = layers[0].length;
+                packed = new Uint8Array(stride * layers.length);
+                for (let i = 0; i < layers.length; i++) packed.set(layers[i], i * stride);
+            }
+            return packed;
+        },
+        release() { packed = null; }
+    };
+}
 
 function getShaderId(cache: Map<string, number>, source: string): number {
     let id = cache.get(source);
@@ -78,7 +95,7 @@ export function* createStaticMeshTextureBatchJob(object: any, indices: ArrayLike
             if (group.length < 2) continue;
 
             const textures = Array.from(new Set(group.map(entry => entry.texture))), first = textures[0];
-            const mipmaps = [];
+            const mipmaps: (CompressedTextureMipmap & { release?: () => void })[] = [], touch = isTouchMode();
             let copiedBytes = 0;
             for (let level = 0; level < first.mipmaps.length; level++) {
                 const mip = first.mipmaps[level], data = new Uint8Array(mip.data.byteLength * textures.length);
@@ -93,10 +110,11 @@ export function* createStaticMeshTextureBatchJob(object: any, indices: ArrayLike
                         yield;
                     }
                 }
-                mipmaps.push({ width: mip.width, height: mip.height, data });
+                mipmaps.push(touch ? phoneMip(mip.width, mip.height, data, textures.map(source => source.mipmaps[level].data))
+                    : { width: mip.width, height: mip.height, data });
             }
             const texture = new CompressedArrayTexture(mipmaps, first.image.width, first.image.height, textures.length, first.format, first.type);
-            if (isTouchMode()) texture.onUpdate = () => { for (const mip of texture.mipmaps) mip.data = null; }; // only this sector uses the copy, the graphics card has it now
+            if (touch) texture.onUpdate = () => { for (const mip of mipmaps) mip.release(); };
             texture.wrapS = first.wrapS;
             texture.wrapT = first.wrapT;
             copyTextureFiltering(first, texture);

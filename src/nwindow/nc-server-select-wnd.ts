@@ -1,4 +1,5 @@
 import NDomLayer from "./ndom";
+import { hasTouchLayout } from "../touch/touch-mode";
 import NCHtmlViewer from "./nc-html-viewer";
 import { FontType_T } from "./nwindow-canvas";
 import { SKIN_SLOTS } from "./skin-textures";
@@ -207,6 +208,7 @@ export class NCServerSelectWnd { // NCServerSelectWnd: 316x330, OnCreate 0x10101
         layer.button(this.element, 41, 297, 76, 23, TEX_BUTTON, TEX_BUTTON_DOWN, null, manager.getSysString(SysString_T.Quality), () => this.sortByQuality());
         layer.button(this.element, 121, 297, 76, 23, TEX_BUTTON, TEX_BUTTON_DOWN, null, manager.getSysString(SysString_T.OK), () => this.connect());
         layer.button(this.element, 201, 297, 76, 23, TEX_BUTTON, TEX_BUTTON_DOWN, null, manager.getSysString(SysString_T.Cancel), () => { if (this.onCancel) this.onCancel(); });
+        this.element.classList.add("ndom-server-select");
 
         this.element.addEventListener("keydown", event => {
             if (event.key !== "Enter") return;
@@ -329,7 +331,10 @@ export class NCLoginServerWnd { // NCLoginServerWnd: invisible 316x542 container
     }
 
     public placeOnScreen(screenWidth: number, screenHeight: number) { // NCLoginWnd::OnCreate 0x1009fc81: halves of the NCLoginWnd area (W, H - 52), matching the L2.4_20 capture.
-        this.layer.place(this.element, Math.trunc(screenWidth / 2) - 158, Math.trunc((screenHeight - 52) / 2) - 271);
+        const wide = hasTouchLayout() && screenWidth >= 640;
+
+        this.layer.place(this.element, Math.trunc(screenWidth / 2) - (wide ? 320 : 158), wide ? Math.trunc((screenHeight - 330) / 2) : Math.trunc((screenHeight - 52) / 2) - 271, wide ? 640 : 316, wide ? 330 : 542);
+        this.layer.place(this.serverInfo.element, wide ? 324 : 0, wide ? 0 : 337);
     }
 
     public setVisible(isVisible: boolean) {

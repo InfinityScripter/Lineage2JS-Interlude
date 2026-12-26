@@ -2,7 +2,7 @@ import NCFrameCtrl from "../nwindow/nc-frame-ctrl";
 import type NDomLayer from "../nwindow/ndom";
 import NWindowStyle from "../nwindow/nwindow-style";
 import { SKIN_SLOTS } from "../nwindow/skin-textures";
-import type { TouchOptions_T } from "./touch-hud";
+import { touchRanges, type TouchOptions_T } from "./touch-hud";
 
 const TEX_BACK = "L2UI_ch3.NpcWnd.Npc1_back";
 const WIDTH = 288;
@@ -10,13 +10,6 @@ const HEIGHT = 246;
 const EDITOR_HEIGHT = 92;
 
 type Switch_T = { key: "isMirrored" | "isCameraAssisted" | "hasVibration", label: string };
-type Range_T = { key: "size" | "opacity" | "cameraSpeed", label: string, step: number, min: number, max: number };
-
-const arrRanges: Range_T[] = [
-    { key: "size", label: "Button size", step: 0.1, min: 0.7, max: 1.4 },
-    { key: "opacity", label: "Opacity", step: 0.1, min: 0.3, max: 1 },
-    { key: "cameraSpeed", label: "Camera speed", step: 0.1, min: 0.2, max: 2 }
-];
 
 const arrSwitches: Switch_T[] = [
     { key: "isCameraAssisted", label: "Camera helps in walk and fight" },
@@ -85,7 +78,7 @@ export class TouchOptionsWnd { // Settings of the touch controls in the frame of
         layer.tile(this.element, 0, 20, WIDTH, HEIGHT - 20, 0, 0, WIDTH, HEIGHT - 20, TEX_BACK);
         NCFrameCtrl.createDOM(layer, this.element, WIDTH, "Touch Controls");
 
-        arrRanges.forEach(({ key, label, step, min, max }, index) => {
+        touchRanges.forEach(({ key, label, step, min, max }, index) => {
             const y = 38 + index * 34;
             const value = layer.text(this.element, "", NWindowStyle.VALUE_COLOR, undefined, 198, y + 5);
             const paint = () => layer.renderText(value, `${Math.round(this.host.getOptions()[key] * 100)}%`, NWindowStyle.VALUE_COLOR);

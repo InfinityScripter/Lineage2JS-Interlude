@@ -18,7 +18,7 @@ type MultiSellItem_T = MultiSellProduct_T | MultiSellIngredient_T;
 export class NCVIPShopWnd {
     public static getTextures() { return [TEX_BACK, TEX_PLUS, TEX_SELECTED, TEX_ICONBOX, ...NCFrameCtrl.getTextures(), ...NDOM_SCROLL_TEXTURES, ...NDOM_EDIT_TEXTURES]; }
     public readonly element: HTMLDivElement;
-    public onConfirm: (listId: number, entryId: number, amount: number) => void = null;
+    public onConfirm: (listId: number, entryId: number, amount: number, summary: string) => void = null;
     public onSelect: () => void = null;
     public onHide: () => void = null;
     protected readonly catalog: NDomScrollPane_T;
@@ -47,11 +47,32 @@ export class NCVIPShopWnd {
         this.ingredients = layer.scrollPane(this.element, 262, 217, 244, 150, 15, true);
         this.products.addEventListener("scroll", () => this.updateProductVisibility());
         this.quantity = layer.edit(this.element, 165, 374, 63, 17, false, 0, true);
-        layer.button(this.element, 307, 372, 76, 23, "L2UI_CH3.Button.Btn1_Normal", "L2UI_CH3.Button.Btn1_NormalOn", null, layer.getManager().getSysString(SysString_T.OK), () => {
+        this.quantity.input.inputMode = "numeric";
+        const confirm = layer.button(this.element, 307, 372, 76, 23, "L2UI_CH3.Button.Btn1_Normal", "L2UI_CH3.Button.Btn1_NormalOn", null, layer.getManager().getSysString(SysString_T.OK), () => {
             const entry = this.entries[this.selectedIndex];
+            const amount = this.getAmount(entry);
 
-            if (entry && this.onConfirm) this.onConfirm(this.listId, entry.entryId, parseInt(this.quantity.getValue().replace(/,/g, ""), 10) | 0);
+            if (!amount) return;
+            const label = (item: MultiSellItem_T) => (item.count * amount).toLocaleString("ru") + " × " + layer.getManager().strings.itemNames[item.itemId];
+            const summary = entry.products.length === 1 && entry.ingredients.length === 1
+                ? label(entry.products[0]) + "\n− " + label(entry.ingredients[0])
+                : "Количество обменов   " + amount;
+
+            this.onConfirm?.(this.listId, entry.entryId, amount, summary);
         });
+        this.quantity.onNumber = () => {
+            this.onSelect?.();
+            const entry = this.entries[this.selectedIndex];
+            const amount = this.getAmount(entry);
+
+            confirm.setEnabled(!!amount);
+            if (amount) this.paintDetails(entry, amount);
+            else {
+                this.products.content.replaceChildren();
+                this.ingredients.content.replaceChildren();
+                if (entry) layer.text(this.ingredients.content, "Проверь количество (1–10 000)", NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 8, 8);
+            }
+        };
         layer.button(this.element, 387, 372, 76, 23, "L2UI_CH3.Button.Btn1_Normal", "L2UI_CH3.Button.Btn1_NormalOn", null, layer.getManager().getSysString(SysString_T.Cancel), () => this.setVisible(false));
         [this.catalog, this.products, this.ingredients].forEach((pane, index) => {
             pane.addEventListener("wheel", event => {
@@ -84,11 +105,8 @@ export class NCVIPShopWnd {
             const entry = this.entries[this.selectedIndex];
 
             if (!entry) return;
-            if (entry.mode === MultiSellMode_T.Single || entry.mode === MultiSellMode_T.Multiple) {
-                this.quantity.setValue("1");
-                this.quantity.setEnabled(entry.mode === MultiSellMode_T.Multiple);
-            }
-            this.paintDetails(entry);
+            this.quantity.setEnabled(entry.mode === MultiSellMode_T.Multiple);
+            this.quantity.setValue("1");
             const button = this.catalog.content.children[this.selectedIndex] as HTMLElement;
 
             this.inventory.showTooltip(this.catalogItems[this.selectedIndex], button, true);
@@ -121,6 +139,8 @@ export class NCVIPShopWnd {
         this.entries = list.entries;
         this.listId = list.listId;
         this.selectedIndex = -1;
+        this.quantity.setValue("");
+        this.quantity.setEnabled(false);
         const generation = ++this.generation, strings = this.layer.getManager().strings;
 
         this.setVisible(true);
@@ -174,7 +194,18 @@ export class NCVIPShopWnd {
 
         return { objectId: 0, itemId: item.itemId, name: strings.itemNames[item.itemId], icon: strings.itemIcons[item.itemId], count, enchant: item.enchantLevel, itemClass: item.type2, bodyPart: "bodyPart" in item ? item.bodyPart : strings.itemInfos[item.itemId].bodyPart, slot: -1, isQuest: item.type2 === ItemType2_T.TYPE2_QUEST, isMoney: item.type2 === ItemType2_T.TYPE2_MONEY, info: strings.itemInfos[item.itemId] };
     }
-    protected paintDetails(entry: MultiSellEntry_T) {
+    private getAmount(entry: MultiSellEntry_T) {
+        const value = this.quantity.getValue();
+        const amount = Number(value);
+
+        if (!entry || !/^\d+$/.test(value) || amount < 1 || amount > 10000) return 0;
+        if (amount !== 1 && entry.mode !== MultiSellMode_T.Multiple) return 0;
+        if ([...entry.products, ...entry.ingredients].some(item => item && item.count * amount > 2147483647)) return 0;
+
+        return amount;
+    }
+
+    protected paintDetails(entry: MultiSellEntry_T, amount: number) {
         this.products.content.replaceChildren();
         this.ingredients.content.replaceChildren();
         const products = entry.products.slice(0, 50);
@@ -185,7 +216,7 @@ export class NCVIPShopWnd {
                 continue;
             }
 
-            const item = this.getItem(products[index]);
+            const item = this.getItem(products[index], products[index].count * amount);
 
             if (products.length === 1) this.products.setContentHeight(this.paintItemInfo(item), true);
             else this.paintIcon(this.products.content, item, 10, 5 + 36 * index);
@@ -196,7 +227,7 @@ export class NCVIPShopWnd {
             const item = this.getItem(ingredient, 0);
 
             this.paintIcon(this.ingredients.content, item, 10, 5 + 36 * index);
-            this.layer.text(this.ingredients.content, `x ${ingredient.count}`, NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 46, 25 + 36 * index);
+            this.layer.text(this.ingredients.content, `x ${ingredient.count * amount}`, NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 46, 25 + 36 * index);
             this.paintName(this.ingredients, item, index, 170);
         });
         if (entry.ingredients.length) this.ingredients.setContentHeight(5 + 36 * entry.ingredients.length, true);

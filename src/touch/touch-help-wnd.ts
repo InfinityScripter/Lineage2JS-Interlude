@@ -1,21 +1,32 @@
+import { useRussian } from "../preferences";
 import NCFrameCtrl from "../nwindow/nc-frame-ctrl";
 import type NDomLayer from "../nwindow/ndom";
 import NWindowStyle from "../nwindow/nwindow-style";
 import { SKIN_SLOTS } from "../nwindow/skin-textures";
 
 const TEX_BACK = "L2UI_ch3.NpcWnd.Npc1_back";
-const WIDTH = 288;
-const HEIGHT = 366;
+const WIDTH = 316;
+const HEIGHT = 392;
 const LINE_HEIGHT = 14;
 
-const arrTopics: [string, string[]][] = [
+const english: [string, string[]][] = [
     ["Walk", ["Drag the stick. Pull it up to the arrows", "to keep running."]],
     ["Camera", ["Drag the view to turn, pinch to zoom."]],
     ["Creatures and people", ["Tap to select, tap again to attack or talk."]],
-    ["Sword button", ["Attacks. Without a target it takes the", "nearest monster."]],
+    ["Hunting", ["Tap Автоохота to start, Стоп охоты to stop.", "Use Умения to choose skills."]],
     ["Shortcuts", ["Tap to use, swipe to change the page,", "hold to switch auto soulshots."]],
     ["Ctrl and Shift", ["Tap: for the next action. Hold: stays on."]],
-    ["Windows", ["Double tap to use or equip, hold for the", "description, hold and move to drag."]]
+    ["GM Shop", ["Select an item, tap Добавить, then review", "the total. Купить completes the purchase."]]
+];
+
+const russian: [string, string[]][] = [
+    ["Движение", ["Тяни джойстик. Потяни до стрелок,", "чтобы бежать без удержания."]],
+    ["Камера", ["Веди пальцем для поворота, разведи два", "пальца для приближения."]],
+    ["Цель", ["Коснись для выбора, ещё раз для атаки", "или разговора. Меч сам найдёт монстра."]],
+    ["Автоохота", ["За городом нажми «Автоохота». Останови", "той же кнопкой. Подбор атак в «Умениях»."]],
+    ["Быстрые ячейки", ["Смахни для смены страницы. Удерживай", "заряды, чтобы включить их автоматически."]],
+    ["Ctrl и Shift", ["Касание на один раз, удержание фиксирует."]],
+    ["GM Shop", ["Выбери товар и нажми «Добавить». Проверь", "сумму в корзине и нажми «Купить»."]]
 ];
 
 export class TouchHelpWnd { // Shown once, when a player first enters the world with fingers.
@@ -37,7 +48,8 @@ export class TouchHelpWnd { // Shown once, when a player first enters the world 
             this.create();
         }
 
-        layer.place(this.element, 0, Math.trunc((layer.getManager().canvas.height - HEIGHT) / 2));
+        const { width, height } = layer.getManager().canvas;
+        layer.place(this.element, Math.trunc((width - WIDTH) / 2), Math.trunc((height - HEIGHT) / 2));
         this.element.hidden = false;
         layer.activate(this.element);
     }
@@ -47,16 +59,18 @@ export class TouchHelpWnd { // Shown once, when a player first enters the world 
         let y = 32;
 
         layer.tile(this.element, 0, 20, WIDTH, HEIGHT - 20, 0, 0, WIDTH, HEIGHT - 20, TEX_BACK);
-        NCFrameCtrl.createDOM(layer, this.element, WIDTH, "How to play with fingers");
-        for (const [title, lines] of arrTopics) {
+        const ru = useRussian();
+        const close = () => {
+            this.element.hidden = true;
+            this.onClose();
+        };
+        NCFrameCtrl.createDOM(layer, this.element, WIDTH, ru ? "Управление на телефоне" : "Touch controls", false, close);
+        for (const [title, lines] of ru ? russian : english) {
             layer.text(this.element, title, NWindowStyle.VALUE_COLOR, undefined, 20, y);
             for (const line of lines) layer.text(this.element, line, NWindowStyle.DEFAULT_COLOR, undefined, 20, y += LINE_HEIGHT);
             y += LINE_HEIGHT + 5;
         }
-        layer.button(this.element, 106, HEIGHT - 34, 76, 23, SKIN_SLOTS.button, SKIN_SLOTS.buttonDown, null, "OK", () => {
-            this.element.hidden = true;
-            this.onClose();
-        });
+        layer.button(this.element, (WIDTH - 76) / 2, HEIGHT - 42, 76, 23, SKIN_SLOTS.button, SKIN_SLOTS.buttonDown, null, "OK", close).style.scale = "1.65";
     }
 }
 

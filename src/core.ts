@@ -9,7 +9,7 @@ import GameManager from "./game/game-manager";
 import { detectSharedCache } from "./assets/decode-worker/shared-cache";
 import { shareCatalogs } from "./assets/decode-worker/decode-cache";
 import type { LoadSettings_T } from "@l2js/engine/contracts/config";
-import fetchAsset, { setAssetParts } from "./assets/asset-source";
+import fetchAsset, { getServedAssets, setAssetParts } from "./assets/asset-source";
 import pickAssetSource from "./asset-source-picker";
 import { setLoadingProgress, hideLoadingProgress, loadingTexts } from "./loading-progress";
 import loginServer from "./network/login-server";
@@ -23,9 +23,9 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
     await initializeBrowserCapabilities();
     // await ensureWasmInitialized();
 
-    if (globalThis.isSecureContext && "storage" in navigator && !await navigator.storage.persisted()) {
+    if (globalThis.isSecureContext && navigator.storage?.persist && navigator.storage.persisted && !await navigator.storage.persisted().catch(() => false)) {
         setLoadingProgress(null, loadingTexts.persistentStorage(), true, false);
-        const isPersistent = await navigator.storage.persist();
+        const isPersistent = await navigator.storage.persist().catch(() => false);
         hideLoadingProgress();
         document.querySelector<HTMLElement>(".storage-warning").hidden = isPersistent || isTouchMode(); // it would cover the loading picture of a phone
     }
@@ -105,12 +105,18 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
     } as const;
 
     await pickAssetSource();
-    setAssetParts(!!(loadSettings.cache && loadSettings.cache.shared));
+    const shared = !!(loadSettings.cache && loadSettings.cache.shared);
+    const mobile = !!loginServer && isTouchMode();
+    // A hosted pack can serve ranges even without a shared decode cache.
+    setAssetParts(shared || (mobile && getServedAssets().readParts === true));
 
     if (new URLSearchParams(location.search).has("precacheSectors")) {
         await runSectorPrecache(loadSettings);
         return null;
     }
+
+    // Keep decoded models and sectors, but don't duplicate entire texture and audio packages on a phone.
+    if (mobile && !shared) loadSettings._packageCache = false;
 
     await preloadStartupSectors(loadSettings);
 
@@ -412,7 +418,8 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
 
     if (login) {
         await login;
-        if (interactive) await uiManager.addCharacterControls();
+        // The model inspector loads every race. The phone lobby requests only the chosen hero.
+        if (interactive && !mobile) await uiManager.addCharacterControls();
         void engine.getComponent("gui").initializePlugins();
     }
     return renderManager;

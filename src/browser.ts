@@ -1,6 +1,28 @@
 export const isFirefox = /Firefox\//.test(navigator.userAgent);
 
 export let supportsBitmap = false;
+export let supportsFileStorage = false;
+export let localCacheFull = false;
+
+export function handleLocalCacheError(error: unknown) {
+    if (!(error instanceof DOMException) || error.name !== "QuotaExceededError") throw error;
+    if (!localCacheFull) console.warn("Local cache full. Continuing without saving game data.", error);
+    localCacheFull = true;
+}
+
+// WebKit can expose the origin-private filesystem in a private window but reject opening it.
+// Check the actual store in both the page and the workers before using our optional caches.
+export async function initializeFileStorage(): Promise<void> {
+    if (!globalThis.isSecureContext || !navigator.storage?.getDirectory) return;
+    if (typeof globalThis.FileSystemFileHandle?.prototype?.createWritable !== "function") return; // Safari before 26 can open the store but not write to it.
+    try {
+        await navigator.storage.getDirectory();
+        supportsFileStorage = true;
+    } catch (error) {
+        supportsFileStorage = false;
+        console.warn("Local file cache unavailable. Reading game files directly.", error);
+    }
+}
 
 export async function initializeBrowserCapabilities(): Promise<void> {
     supportsBitmap = await probeBitmap();

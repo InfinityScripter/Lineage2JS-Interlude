@@ -122,7 +122,7 @@ export type EmitterConfig_T = {
 export type Fade_T = { time: number, color: ColorArr };
 export type IParticleSoundDecodeInfo = {
     soundName: string,
-    dataUri?: string,
+    dataUri?: string | Uint8Array | Blob,
     radius: [number, number],
     pitch: [number, number],
     volume: [number, number],

@@ -622,6 +622,8 @@ export enum Paperdoll_T { // The order in which every Interlude paperdoll block 
 
 export const SHORTCUT_SLOTS_PER_PAGE = 12; // NCShortCutWnd ctor 0x10108ed0(12, 10, 32)
 export const SHORTCUT_PAGE_COUNT = 10;
+export const SHORTCUT_MOVE_VERSION = 0x31564353; // SCV1, optional transactional moves
+export type ShortCutReply_T = { requestId: number, classIndex: number, ok: boolean };
 export enum ShortCutType_T { TYPE_ITEM = 1, TYPE_SKILL = 2, TYPE_ACTION = 3, TYPE_MACRO = 4, TYPE_RECIPE = 5 } // L2ShortCut.TYPE_*
 export enum GaugeColor_T { BLUE, RED, CYAN, GREEN } // SetupGauge.java.
 export enum ItemType2_T { TYPE2_WEAPON, TYPE2_SHIELD_ARMOR, TYPE2_ACCESSORY, TYPE2_QUEST, TYPE2_MONEY, TYPE2_OTHER } // L2Item.java.

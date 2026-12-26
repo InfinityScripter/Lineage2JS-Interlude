@@ -630,7 +630,11 @@ export class NDomLayer {
             const texture = isDown && isHover ? textures.down : isHover ? textures.over : textures.normal;
 
             face.hidden = !texture;
-            if (texture) this.setTile(face, w, h, 0, 0, textureWidth, h, texture);
+            if (texture) {
+                // BigButton has only 23 painted rows. Leave the transparent padding out when stretching the face.
+                const textureHeight = Math.min(h, textures.normal === SKIN_SLOTS.bigButton ? 23 : this.manager.canvas.getTexture(texture).height);
+                this.setTile(face, w, h, 0, 0, textureWidth, textureHeight, texture);
+            }
         };
         const updateLabel = () => {
             caption.hidden = !text;

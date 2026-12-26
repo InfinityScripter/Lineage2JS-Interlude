@@ -5,10 +5,10 @@ export class ConfigCache {
     protected readonly savedFiles = new Map<string, Map<string, [string, string][]>>();
     protected readonly systemFile: string;
     protected readonly userFile: string;
-    protected readonly storage: Storage;
+    protected readonly storage: Pick<Storage, "getItem" | "setItem">;
     protected readonly storageKey: string;
 
-    public constructor(files: Map<string, Map<string, [string, string][]>>, systemFile: string = "l2.ini", userFile: string = "user.ini", storage: Storage = null, storageKey: string = null) {
+    public constructor(files: Map<string, Map<string, [string, string][]>>, systemFile: string = "l2.ini", userFile: string = "user.ini", storage: Pick<Storage, "getItem" | "setItem"> = null, storageKey: string = null) {
         this.systemFile = systemFile;
         this.userFile = userFile;
         this.storage = storage;

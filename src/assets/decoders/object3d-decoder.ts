@@ -166,6 +166,13 @@ function applySimpleProperties<T extends THREE.Object3D>(library: DecodeLibrary,
 }
 
 
+function getEmitterSound(library: DecodeLibrary, name: string) {
+    const sound = library.soundBlobCache.get(name);
+
+    // Pawn copies share the bytes, but reading uri creates a new blob URL and a separate audio cache entry.
+    return sound?.data ?? sound?.uri;
+}
+
 function decodeEmitterObject(library: DecodeLibrary, info: IEmitterActorDecodeInfo) {
     const object = decodeSimpleObject(library, EmitterActor, info) as EmitterActor;
 
@@ -177,11 +184,11 @@ function decodeEmitterObject(library: DecodeLibrary, info: IEmitterActorDecodeIn
 
     if (info.spawnSound) {
         const dataUris = info.spawnSound.soundNames.map(name => {
-            const sound = library.soundBlobCache.get(name);
+            const sound = getEmitterSound(library, name);
 
-            if (!sound?.uri) throw new Error(`Emitter '${info.name}' spawn sound '${name}' has no audio URI.`);
+            if (!sound) throw new Error(`Emitter '${info.name}' spawn sound '${name}' has no audio data or URI.`);
 
-            return sound.uri;
+            return sound;
         });
 
         object.spawnSound = { ...info.spawnSound, dataUris };
@@ -1106,7 +1113,7 @@ function decodeEmitterConfig(info: IEmitterDecodeInfo, library: DecodeLibrary) {
         forcedLifeTime: info.forcedLifeTime,
         forcedFade: info.forcedFade,
         forcedMaxParticles: info.forcedMaxParticles,
-        sounds: info.sounds?.map(sound => ({ ...sound, dataUri: library.soundBlobCache.get(sound.soundName)?.uri })),
+        sounds: info.sounds?.map(sound => ({ ...sound, dataUri: getEmitterSound(library, sound.soundName) })),
         settings: info.settings
     };
 }

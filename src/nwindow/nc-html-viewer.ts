@@ -4,7 +4,8 @@ import NCComboBox, { COMBO_ROW } from "./nc-combo-box";
 import { FontType_T } from "./nwindow-canvas";
 import { SKIN_SLOTS } from "./skin-textures";
 import NWindowStyle from "./nwindow-style";
-import { isHovered } from "../touch/touch-mode";
+import { createTouchService } from "./touch-service-page";
+import { hasTouchLayout, isHovered } from "../touch/touch-mode";
 
 const TEXT_COLOR = NWindowStyle.DEFAULT_COLOR;
 const LINK_COLOR = NWindowStyle.HTML_LINK_COLOR;
@@ -26,8 +27,8 @@ const DEFAULT_BACK = "NWindow.WhiteTexture";
 const TEXT_ENTITIES = [["&nbsp;", " "], ["&apos;", "'"], ["&quot;", "\""], ["&amp;", "&"], ["&lt;", "<"], ["&gt;", "> "], ["&#160;", " "]]; // 0x100449e0, table 0x102369e4.
 
 const TAG_TABLE: [string, string[]][] = [ // Tag table 0x10234020, attribute lists verbatim (misspellings and unsorted lists included, both are binary-searched).
-    ["A", ["ACTION", "CMD", "HREF", "LINK", "MSG"]], ["ADDRESS", []], ["B", []], ["BAR", ["ALIGN", "DISABLED", "HEIGHT", "MAX", "MIN", "NAME", "TOOLTIP", "VALUE", "WIDTH"]],
-    ["BODY", ["DEFFIXEDFONT", "DEFFON"]], ["BR", []], ["BR1", []], ["BUTTON", ["ACTION", "BACK", "FORE", "HEIGHT", "VALUE", "WIDTH"]],
+    ["A", ["ACTION", "CMD", "GROUP", "HREF", "LINK", "MSG", "TITLE"]], ["ADDRESS", []], ["B", []], ["BAR", ["ALIGN", "DISABLED", "HEIGHT", "MAX", "MIN", "NAME", "TOOLTIP", "VALUE", "WIDTH"]],
+    ["BODY", ["DEFFIXEDFONT", "DEFFON", "HINT", "MODE", "SERVICE", "STATUS", "SUGGESTION", "TITLE"]], ["BR", []], ["BR1", []], ["BUTTON", ["ACTION", "BACK", "FORE", "GROUP", "HEIGHT", "TITLE", "VALUE", "WIDTH"]],
     ["CENTER", []], ["COMBOBOX", ["LIST", "SEL", "VAR", "WIDTH"]], ["COMMENT", []], ["EDIT", ["ACTION", "HEIGHT", "LENGTH", "TYPE", "VAR", "WIDTH"]],
     ["EXTEND", []], ["FONT", ["COLOR", "FACE", "SIZE", "FG", "B"]], ["H1", []], ["H2", []], ["H3", []], ["H4", []], ["H5", []], ["H6", []], ["H7", []], ["HEAD", []],
     ["HTML", ["HEIGHT", "IMGSRC", "NOSCROLLBAR", "QUERYDELAY", "TEXTANI", "WIDTH", "X", "Y"]], ["I", []], ["IMG", ["HEIGHT", "SRC", "TOOLTIP", "WIDTH"]],
@@ -37,7 +38,7 @@ const TAG_TABLE: [string, string[]][] = [ // Tag table 0x10234020, attribute lis
     ["STRIKE", []], ["SUB", []], ["SUP", []],
     ["TABLE", ["ALIGN,", "BACKGROUND", "BGCOLOR", "BORDER", "BORDERCOLOR", "BORDERCOLORDARK", "BORDERCOLORLIGHT", "CELLPADDING", "CELLSPACING", "HEIGHT", "WIDTH"]],
     ["TD", ["ALIGN", "BACKGROUND", "BGCOLOR", "BORDER", "FIXWIDTH", "HEIGHT", "VALIGN", "WIDTH"]], ["TEXTAREA", ["ALIGN", "DISABLED", "NAME", "ROWS", "TOOLTIP"]],
-    ["TEXTCODE", []], ["TITLE", []], ["TR", []], ["TT", []], ["U", []], ["UL", ["TYPE"]], ["UNKNOWN", []], ["VAR", []],
+    ["TEXTCODE", []], ["TITLE", []], ["TR", ["HINT", "TITLE", "VIEW"]], ["TT", []], ["U", []], ["UL", ["TYPE"]], ["UNKNOWN", []], ["VAR", []],
     ["VOLUMN", ["DISABLED", "NAME", "MIN", "MAX", "READONL", "SIZE", "TOOLTIP", "VALUE"]]
 ];
 
@@ -46,7 +47,7 @@ const VALIGN_CSS = ["top", "middle", "top", "bottom"];
 
 type HtmlSegment_T = { text: string, color: number };
 type HtmlWord_T = { element: HTMLSpanElement, segments: HtmlSegment_T[], space: Text, last: HTMLDivElement, width: number, advance: number };
-type HtmlToken_T = { tag: string, isOpen: boolean, attrs: Record<string, string>, segments: HtmlSegment_T[] };
+export type HtmlToken_T = { tag: string, isOpen: boolean, attrs: Record<string, string>, segments: HtmlSegment_T[] };
 type HtmlBlock_T = { element: HTMLElement, paragraph: HTMLDivElement, paragraphAlign: number, width: number, textWidth: number, wordWidth: number, minimumWidth: number, tables: HtmlTable_T[], parent: HtmlBlock_T, verticalOffset: number };
 type HtmlCell_T = { element: HTMLTableCellElement, block: HtmlBlock_T, fixedWidth: number };
 type HtmlColumn_T = { width: number, minimumWidth: number, wordWidth: number };
@@ -484,6 +485,7 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
     public onWrite: (kind: string, arg1: string, arg2: string, arg3: string, arg4: string, arg5: string) => void = null;
     public onLink: (path: string) => void = null;
     public onFile: (path: string) => void = null;
+    private servicePage: HTMLElement = null;
     public onHide: () => void = null;
     public onConfirm: (text: string, onOk: () => void) => void = null;
     protected readonly layer: NDomLayer;
@@ -613,9 +615,7 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
         return html.replace(/&(?:amp;)?([#@^$])(\d+)(?:\.\d+)?;/g, (code, kind, id) => code === "&#10;" || code === "&#160;" ? code : names[kind][id] ?? code);
     }
 
-    public async setHtml(html: string) { // Load from string 0x100419d0: tokenize, build, layout, create controls.
-        const serial = ++this.loadSerial;
-        const tokens = tokenizeHtml(this.resolveNames(html));
+    private async loadControlTextures(tokens: HtmlToken_T[]) {
         const textures: string[] = [], images: string[] = [];
 
         for (const token of tokens) {
@@ -631,8 +631,26 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
         }
 
         await Promise.all([this.layer.loadTextures(textures), this.layer.loadTextures(images, [], false)]);
+    }
 
-        if (serial !== this.loadSerial) return;
+    public async setHtml(html: string) { // Load from string 0x100419d0: tokenize, build, layout, create controls.
+        const serial = ++this.loadSerial;
+        const tokens = tokenizeHtml(this.resolveNames(html));
+
+        // Phone controls use CSS. Waiting for the classic button textures can leave the window blank on entry.
+        this.servicePage?.remove();
+        this.servicePage = hasTouchLayout() ? createTouchService(this.element.parentElement, tokens,
+            action => this.dispatch(action), async () => {
+                await this.loadControlTextures(tokens);
+                if (serial !== this.loadSerial || !this.servicePage) return;
+                this.servicePage.remove();
+                this.servicePage = null;
+                this.build(tokens);
+            }, () => this.onHide?.()) : null;
+        if (!this.servicePage) {
+            await this.loadControlTextures(tokens);
+            if (serial !== this.loadSerial) return;
+        }
 
         this.content.replaceChildren();
         this.variables = [];
@@ -642,9 +660,7 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
         if (this.background) this.background.remove();
 
         this.background = null;
-        this.build(tokens);
-        this.contentHeight = this.content.offsetHeight;
-        this.setScroll(0);
+        if (!this.servicePage) this.build(tokens);
     }
 
     protected build(tokens: HtmlToken_T[]) {
@@ -900,6 +916,8 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
             this.background = this.layer.tile(this.element, 0, 0, width, this.height, 0, 0, width, this.height, backgroundPath);
             this.element.insertBefore(this.background, this.content);
         }
+        this.contentHeight = this.content.offsetHeight;
+        this.setScroll(0);
     }
 
     protected layoutTableHeights() {
