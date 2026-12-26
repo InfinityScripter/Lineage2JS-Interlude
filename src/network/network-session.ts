@@ -18,6 +18,7 @@ import { setLoadingProgress, showLoadingError, loadingTexts } from "../loading-p
 import SystemMessage_T from "../nwindow/system-message";
 import { isTouchMode } from "../touch/touch-mode";
 import { watchPhoneResume } from "./phone-resume";
+import { warmParts } from "../assets/warm-parts";
 
 export enum GMTransferPhase_T { Idle, Queued, Restart, Reconnect, Login, SelectServer, SelectCharacter, Complete }
 
@@ -450,6 +451,7 @@ export class NetworkSession {
         render.player.teleportTo(setVector(new Vector3(), selected), true);
         this.network.getParent().getComponent("input").resetFollowCamera();
 
+        if (isTouchMode()) void warmParts(render.getSectorId(render.player.position).join("_"));
         void this.waitForWorld(this.network.actors.enterWorld(entry));
     }
 

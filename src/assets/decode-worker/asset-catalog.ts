@@ -1,4 +1,4 @@
-import type { SeekableLibrary_T } from "./library-serializer";
+import { serializeLibraryParts, type SeekableLibrary_T } from "./library-serializer";
 
 const MAGIC = 0x3141324c;
 const HEADER_SIZE = 64;
@@ -99,15 +99,23 @@ export async function storeAssetCatalog(handle: FileSystemFileHandle, entries: R
 
                 continue;
             }
-            if (!(value instanceof Blob) || value.size > 0xffffffff) throw new Error(`Invalid asset catalog data '${key}'.`);
             if (current && Object.hasOwn(current.library.entries, key)) continue;
 
-            index.push([key, offset, value.size]);
-            for (let start = 0; start < value.size; start += WRITE_SIZE) {
-                const bytes = new Uint8Array(await value.slice(start, start + WRITE_SIZE).arrayBuffer());
+            // One asset at a time and without joining it: copies of every asset at once cost a phone more memory than it has.
+            const { parts, byteLength } = serializeLibraryParts(value);
 
-                write(bytes, offset);
-                offset += bytes.length;
+            if (byteLength > 0xffffffff) throw new Error(`Invalid asset catalog data '${key}'.`);
+
+            index.push([key, offset, byteLength]);
+            for (const part of parts) {
+                const size = part instanceof Blob ? part.size : part.length;
+
+                for (let start = 0; start < size; start += WRITE_SIZE) {
+                    const bytes = part instanceof Blob ? new Uint8Array(await part.slice(start, start + WRITE_SIZE).arrayBuffer()) : part.subarray(start, start + WRITE_SIZE);
+
+                    write(bytes, offset);
+                    offset += bytes.length;
+                }
             }
         }
 

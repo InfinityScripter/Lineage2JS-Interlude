@@ -179,6 +179,18 @@ async function openSavedFile(path: string): Promise<LazyFileSystemHandle | null>
     }
 }
 
+export async function hasSavedFile(path: string): Promise<boolean> {
+    if (!supportsFileStorage || !navigator.locks) return false;
+    try {
+        const parts = `asset-cache/${getRawAssetSourceId()}/${path.toLowerCase()}`.split("/").filter(Boolean), name = parts.pop();
+        let dir = await navigator.storage.getDirectory();
+        for (const part of parts) dir = await dir.getDirectoryHandle(part);
+        return (await (await dir.getFileHandle(name)).getFile()).size > 0;
+    } catch {
+        return false;
+    }
+}
+
 async function holdCachedFile(path: string, create: boolean, resolve: (handle: LazyFileSystemHandle) => void, reject: (error: any) => void): Promise<void> {
     const cachePath = `asset-cache/${getRawAssetSourceId()}/${path.toLowerCase()}`;
 

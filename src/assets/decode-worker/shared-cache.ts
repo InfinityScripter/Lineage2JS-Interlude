@@ -38,7 +38,7 @@ export class SharedFile {
         return new SharedFile(this.url, this.lastModified, end - start, this.offset + start);
     }
 
-    protected get address(): string { return `${this.url}?version=${this.lastModified}&from=${this.offset}&to=${this.offset + this.size}`; }
+    public get address(): string { return `${this.url}?version=${this.lastModified}&from=${this.offset}&to=${this.offset + this.size}`; }
 
     protected check(buffer: ArrayBuffer, status: number): ArrayBuffer {
         if (status !== 200 || buffer.byteLength !== this.size) throw new DOMException(`Prepared file '${this.name}' is not readable (${status}).`, "NotReadableError");

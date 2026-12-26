@@ -16,7 +16,7 @@ import { startLoadingStep } from "../../loading-profile";
 import buildDecodeLibrary from "./build-decode-library";
 import prepareLibraryForTransfer from "./collect-transferables";
 import * as DecodeCache from "./decode-cache";
-import { serializeLibrary, serializeLibraryBlob, openLibraryFile, hydrateLibraryFile, getLibraryChunkBlob, type SeekableLibrary_T } from "./library-serializer";
+import { serializeLibrary, serializeLibraryBuffer, openLibraryFile, hydrateLibraryFile, getLibraryChunkBlob, type SeekableLibrary_T } from "./library-serializer";
 import { dumpObjectClass, dumpObjectScriptProperties } from "@l2js/engine/script-dump-loader";
 import { ItemConsumeType_T, ItemEtcType_T, ItemArmorType_T, CrystalGrade_T, getSharedScriptKey, type GameStrings_T, type WorldGuide_T, type SkillInfo_T, type ItemInfo_T, type MatineeScene_T, type MatineeAction_T, type UITexture_T, type PlayerSkillInfo_T, type PrecacheResult_T, type WorkerMemoryStats_T, type ClientConfig_T, type ConfirmSharedScriptMessage_T } from "./decode-protocol";
 import DecodeLibrary, { mergeLibraryScripts } from "@l2js/engine/decode-library";
@@ -859,7 +859,7 @@ export class DecodeEngine {
         if (cached) {
             await hydrateLibraryFile(cached, cached.library.materials);
             const { transfer, fresh } = this.prepareTransfer(cached.library);
-            const buffer = await serializeLibraryBlob(transfer, cached).arrayBuffer();
+            const buffer = await serializeLibraryBuffer(transfer, cached);
 
             for (const [sent, id] of fresh) sent.add(id);
             return { buffer, fromCache: true };
@@ -2781,12 +2781,7 @@ export class DecodeEngine {
             // cannot save them. Serializing each growing bundle would duplicate it.
             if (!bundle.dirty || !isCacheWritable(bundle.settings)) continue;
 
-            const entries: StoredAssets_T["entries"] = {};
-
-            for (const [key, library] of Object.entries(bundle.entries))
-                entries[key] = library.isLibraryChunk ? library : serializeLibraryBlob(library);
-
-            await DecodeCache.storeCachedLibraryDurable(name, bundle.settings, { entries }, bundle.seekable);
+            await DecodeCache.storeCachedLibraryDurable(name, bundle.settings, { entries: bundle.entries }, bundle.seekable);
 
             const seekable = isCacheWritable(bundle.settings) ? await DecodeCache.openCachedLibrary(name, bundle.settings) : null;
 

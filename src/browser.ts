@@ -1,4 +1,5 @@
 export const isFirefox = /Firefox\//.test(navigator.userAgent);
+export const isWebKit = /AppleWebKit\//.test(navigator.userAgent) && !/Chrom(?:e|ium)\//.test(navigator.userAgent); // every browser on an iPhone
 
 export let supportsBitmap = false;
 export let supportsFileStorage = false;
@@ -6,7 +7,11 @@ export let localCacheFull = false;
 
 export function handleLocalCacheError(error: unknown) {
     if (!(error instanceof DOMException) || error.name !== "QuotaExceededError") throw error;
-    if (!localCacheFull) console.warn("Local cache full. Continuing without saving game data.", error);
+    stopLocalCache(error);
+}
+
+export function stopLocalCache(error: unknown) {
+    if (!localCacheFull) console.warn("Local cache unavailable. Continuing without saving game data.", error);
     localCacheFull = true;
 }
 

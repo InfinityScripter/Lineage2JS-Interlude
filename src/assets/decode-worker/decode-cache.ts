@@ -1,10 +1,9 @@
-import { serializeLibraryBlob, serializeLibraryParts, isSerializedLibrary, openLibraryFile, hydrateLibraryFile, type LibraryBytes_T, type SeekableLibrary_T } from "./library-serializer";
+import { serializeLibraryParts, isSerializedLibrary, openLibraryFile, hydrateLibraryFile, type LibraryBytes_T, type SeekableLibrary_T } from "./library-serializer";
 import type { LoadSettings_T } from "@l2js/engine/contracts/config";
 import { openAssetCatalog, storeAssetCatalog } from "./asset-catalog";
 import { restorePackageAssets } from "./package-cache";
 import requestWebLock from "../web-lock";
 import { startLoadingStep } from "../../loading-profile";
-import { isFirefox } from "../../browser";
 import { CACHE_TTL_MS, isCacheEnabled, isCacheWritable, getCacheVersion, hashSettings, getCacheDir, getWritableCacheDir, findCacheFile, getSharedCacheMode, writeCacheBytes, handleCacheWriteFailure } from "./cache-storage";
 
 const ASSET_CATALOGS = ["npc_runtime", "skill_visuals", "effect_templates", "character_effects", "character_sounds", "character_equipment", "character_parts"];
@@ -132,11 +131,11 @@ export async function storeCachedLibraryDurable(sectorName: string, settings: Lo
                 }
             }
 
-            const bytes = isFirefox ? serializeLibraryParts(library, seekable) : serializeLibraryBlob(library, seekable);
+            const bytes = serializeLibraryParts(library, seekable);
 
             await writeCacheFile(settings, cacheFileName(sectorName, settings), sectorName, bytes, seekable);
 
-            return bytes instanceof Blob ? bytes.size : bytes.byteLength;
+            return bytes.byteLength;
         });
     } catch (error) {
         handleCacheWriteFailure(settings, error);

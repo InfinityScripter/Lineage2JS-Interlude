@@ -14,6 +14,7 @@ import pickAssetSource from "./asset-source-picker";
 import { setLoadingProgress, hideLoadingProgress, loadingTexts } from "./loading-progress";
 import loginServer from "./network/login-server";
 import { initializeBrowserCapabilities } from "./browser";
+import { warmParts } from "./assets/warm-parts";
 // import { ensureWasmInitialized } from "@l2js/core";
 
 
@@ -116,7 +117,10 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
     }
 
     // Keep decoded models and sectors, but don't duplicate entire texture and audio packages on a phone.
-    if (mobile && !shared) loadSettings._packageCache = false;
+    if (mobile && !shared) {
+        loadSettings._packageCache = false;
+        void warmParts("start").then(() => warmParts("common"));
+    }
 
     await preloadStartupSectors(loadSettings);
 

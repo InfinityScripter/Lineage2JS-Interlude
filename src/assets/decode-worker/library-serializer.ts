@@ -205,13 +205,9 @@ export function serializeLibrary(root: any): Uint8Array {
     return encodeLibrary(root, null, false) as Uint8Array;
 }
 
-export function serializeLibraryBlob(root: any, seekable: SeekableLibrary_T = null): Blob {
-    return new Blob(serializeLibraryParts(root, seekable).parts as BlobPart[]);
-}
-
 // Safari cannot read a large Blob of many parts back ("The I/O read operation failed"), so the bytes are joined here.
-export async function serializeLibraryBuffer(root: any): Promise<ArrayBuffer> {
-    const { parts, byteLength } = serializeLibraryParts(root), result = new Uint8Array(byteLength);
+export async function serializeLibraryBuffer(root: any, seekable: SeekableLibrary_T = null): Promise<ArrayBuffer> {
+    const { parts, byteLength } = serializeLibraryParts(root, seekable), result = new Uint8Array(byteLength);
     let offset = 0;
 
     for (const part of parts) {

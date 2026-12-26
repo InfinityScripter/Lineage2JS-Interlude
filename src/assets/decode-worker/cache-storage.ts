@@ -1,7 +1,7 @@
-import { serializeLibraryBlob, openLibraryFile, type LibraryBytes_T } from "./library-serializer";
+import { serializeLibraryParts, openLibraryFile, type LibraryBytes_T } from "./library-serializer";
 import type { LoadSettings_T } from "@l2js/engine/contracts/config";
 import { getAssetSourceId } from "../asset-source";
-import { supportsFileStorage, localCacheFull, handleLocalCacheError } from "../../browser";
+import { supportsFileStorage, localCacheFull, handleLocalCacheError, stopLocalCache } from "../../browser";
 import { DECODE_CACHE_VERSION } from "../decode-version";
 import requestWebLock from "../web-lock";
 import { startLoadingStep } from "../../loading-profile";
@@ -26,7 +26,7 @@ export function isCacheWritable(settings: LoadSettings_T): boolean {
 // Keep reading existing entries. Preparing a shared cache, unlike playing, requires durable writes.
 export function handleCacheWriteFailure(settings: LoadSettings_T, error: unknown) {
     if (getSharedCacheMode(settings) === "write") throw error;
-    handleLocalCacheError(error);
+    stopLocalCache(error); // a saved copy is optional, so failing to write one must not end the game
 }
 
 export function getCacheVersion(settings: LoadSettings_T): number {
@@ -106,7 +106,17 @@ export async function getCacheDir(create: boolean): Promise<FileSystemDirectoryH
     return dir.getDirectoryHandle(getAssetSourceId(), { create });
 }
 
+// Written in pieces: Safari cannot read a large Blob of many parts back.
 export async function writeCacheBytes(writable: FileSystemWritableFileStream, bytes: Uint8Array | Blob | LibraryBytes_T): Promise<void> {
+    try {
+        await writePieces(writable, bytes);
+    } catch (error) {
+        try { await writable.abort(); } catch { } // releases the unfinished copy
+        throw error;
+    }
+}
+
+async function writePieces(writable: FileSystemWritableFileStream, bytes: Uint8Array | Blob | LibraryBytes_T): Promise<void> {
     if ("parts" in bytes) {
         const buffer = new Uint8Array(Math.min(bytes.byteLength, 4 * 1024 * 1024));
         let used = 0;
@@ -192,19 +202,14 @@ export async function storeCachedPackage(path: string, settings: LoadSettings_T,
             entries[key] = { ...entry, result: { ...entry.result, source: { ...source, data: null, paletteRed: null, pixelIndex } } };
         }
         const stored = { ...data, entries, sourcePixels };
-        const bytes = serializeLibraryBlob(stored);
+        const bytes = serializeLibraryParts(stored);
         await requestWebLock(`package:${path}:${hashPackageSettings(settings)}`, async () => {
             const dir = await getPackageCacheDir(settings, true, path, await getWritableCacheDir(settings));
             const name = packageFileName(path);
             const handle = await dir.getFileHandle(name, { create: true });
             const writable = await handle.createWritable();
-            try {
-                await writeCacheBytes(writable, bytes);
-                await writable.close();
-            } catch (error) {
-                try { await writable.abort(); } catch { }
-                throw error;
-            }
+            await writeCacheBytes(writable, bytes);
+            await writable.close();
         });
     } catch (error) {
         handleCacheWriteFailure(settings, error);
