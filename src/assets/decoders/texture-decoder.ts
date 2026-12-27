@@ -1,4 +1,5 @@
 import { updateTextureFiltering, registerTextureLOD } from "../../materials/texture-settings";
+import { registerTextureDetail } from "../../materials/texture-detail";
 import { DDSConstants } from "@l2js/engine/dds/dds-constants";
 import { CompressedTexture, LinearFilter, NearestFilter, RepeatWrapping, ClampToEdgeWrapping, Vector2, DataTexture, RGBAFormat, RGFormat, FloatType, RedFormat, LinearMipmapLinearFilter, RGB_S3TC_DXT1_Format, RGBA_S3TC_DXT1_Format, RGB_ETC2_Format, RGBA_ETC2_EAC_Format } from "three";
 import { ETC2_PUNCH_FORMAT, FOURCC_ETC2_PUNCH, FOURCC_ETC2_RGB, FOURCC_ETC2_RGBA } from "../dds/etc-transcode";
@@ -227,6 +228,7 @@ export function decodeTexture(library: DecodeLibrary, info: ITextureDecodeInfo):
     const height = (texture.image as { height: number })?.height ?? (texture as any).height ?? 1;
 
     updateTextureFiltering(texture);
+    if (info.preparedMips) registerTextureDetail(texture as CompressedTexture, info.preparedMips);
     if (info.minLOD !== undefined && info.maxLOD !== undefined) registerTextureLOD(texture, [info.minLOD, info.maxLOD]);
 
     return { texture, size: new Vector2(width, height) };

@@ -15,6 +15,7 @@ export type IAnimatedSpriteDecodeInfo = IBaseMaterialDecodeInfo & { materialType
 export type IDataTextureDecodeInfo = ITextureDecodeInfo & { format?: DataTextureFormats_T };
 export type TextureClampMode_T = "wrap" | "clamp";
 export type ITextureDecodeInfo = IBaseMaterialDecodeInfo & {
+    preparedMips?: import("../decode-worker/prepared-entry").TextureDetail_T,
     materialType: "texture",
     textureType: DecodableTexture_T,
     buffer: ArrayBuffer,

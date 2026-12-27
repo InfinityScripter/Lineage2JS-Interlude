@@ -226,7 +226,7 @@ export type SectorProgress_T = {
     loaded: number;
     total: number;
 };
-export type RejectedSector_T = { file: string, version: string };
+export type RejectedSector_T = { file: string, version: string, variant?: "preparedETC2Entry" | "preparedDXTEntry" };
 
 export type WorkerToMainMessage_T =
     | { type: "readPart"; address: string }

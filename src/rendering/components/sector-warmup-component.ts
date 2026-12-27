@@ -30,10 +30,10 @@ type SectorWarmup_T = {
     releaseEmitters: boolean
 };
 
-function findVisibleMaterialBinding(bindings: SectorMaterialBinding_T[], cacheVisibleMaterials: WeakMap<THREE.Mesh, Set<number>>, visibleOnly = true): number {
+function findVisibleMaterialBinding(bindings: SectorMaterialBinding_T[], cacheVisibleMaterials: WeakMap<THREE.Mesh, Set<number>>, ready: (binding: SectorMaterialBinding_T) => boolean, visibleOnly = true): number {
     for (let i = bindings.length - 1; i >= 0; i--) {
         const binding = bindings[i];
-        if (binding.program && !binding.program.isReady()) continue;
+        if (binding.program && !ready(binding)) continue;
         if (!visibleOnly) return i;
         if (!binding.object.visible) continue;
         if (binding.materialIndex < 0) return i;
@@ -268,10 +268,20 @@ export class SectorWarmupComponent {
         let jobIndex = -1;
         let jobDistance = Infinity;
         const cacheVisibleMaterials = new WeakMap<THREE.Mesh, Set<number>>();
+        // Several materials can share a pending program. Query the driver once
+        // per frame and let other materials compile while a shadow is linking.
+        const pending = new Set<SectorMaterialBinding_T["program"]>();
+        function linked(program: SectorMaterialBinding_T["program"]) {
+            if (pending.has(program)) return false;
+            if (program.isReady()) return true;
+            pending.add(program);
+            return false;
+        }
+        const ready = (binding: SectorMaterialBinding_T) => linked(binding.program) && binding.shadowPrograms.every(linked);
 
         for (let i = 0; i < this.pendingSectorWarmups.length; i++) {
             if (this.pendingSectorWarmups[i].sector.isRetired) continue;
-            if (findVisibleMaterialBinding(this.pendingSectorWarmups[i].materialQueue, cacheVisibleMaterials) < 0) continue;
+            if (findVisibleMaterialBinding(this.pendingSectorWarmups[i].materialQueue, cacheVisibleMaterials, ready) < 0) continue;
 
             const distance = this.pendingSectorWarmups[i].sector.worldBounds.distanceToPoint(this.camera.position);
 
@@ -300,7 +310,7 @@ export class SectorWarmupComponent {
 
         const deadline = performance.now() + this.handlers.getBudget();
         while (job.materialQueue.length > 0) {
-            const bindingIndex = findVisibleMaterialBinding(job.materialQueue, cacheVisibleMaterials, visibleOnly);
+            const bindingIndex = findVisibleMaterialBinding(job.materialQueue, cacheVisibleMaterials, ready, visibleOnly);
             if (bindingIndex < 0) return;
 
             const binding = job.materialQueue[bindingIndex];
@@ -318,7 +328,7 @@ export class SectorWarmupComponent {
             }
 
             if (!binding.program) this.compileSectorMaterial(binding);
-            if (!binding.program.isReady() || binding.shadowPrograms.some(program => !program.isReady())) {
+            if (!ready(binding)) {
                 if (performance.now() >= deadline) return;
                 continue;
             }

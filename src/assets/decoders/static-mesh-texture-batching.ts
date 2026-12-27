@@ -1,6 +1,7 @@
 import { BufferAttribute, CompressedArrayTexture, CompressedTexture, type CompressedTextureMipmap, Material } from "three";
 import { getCanonicalStaticMaterialKey } from "./material-decoder";
 import { isTouchMode } from "../../touch/touch-mode";
+import { availableTextureLevel, registerArrayDetail } from "../../materials/texture-detail";
 import { copyTextureFiltering, copyTextureLOD, getTextureLODBounds } from "../../materials/texture-settings";
 
 type TextureEntry_T = { index: number; material: Material; texture: CompressedTexture };
@@ -95,14 +96,19 @@ export function* createStaticMeshTextureBatchJob(object: any, indices: ArrayLike
             if (group.length < 2) continue;
 
             const textures = Array.from(new Set(group.map(entry => entry.texture))), first = textures[0];
-            const mipmaps: (CompressedTextureMipmap & { release?: () => void })[] = [], touch = isTouchMode();
+            const streamed = textures.some(availableTextureLevel);
+            const mipmaps: (CompressedTextureMipmap & { release?: () => void })[] = [], touch = isTouchMode() || streamed;
             let copiedBytes = 0;
             for (let level = 0; level < first.mipmaps.length; level++) {
-                const mip = first.mipmaps[level], data = new Uint8Array(mip.data.byteLength * textures.length);
+                const mip = first.mipmaps[level];
+                // Levels can arrive while this generator yields. Pack those layers
+                // directly from the live views at upload time, including on restore.
+                const data = streamed ? null : new Uint8Array(mip.data.byteLength * textures.length);
                 for (let layer = 0; layer < textures.length; layer++) {
                     const texture = textures[layer], source = texture.mipmaps[level];
                     if (source.width !== mip.width || source.height !== mip.height || source.data.byteLength !== mip.data.byteLength) throw new Error(`Texture '${texture.name}' has incompatible mip ${level}.`);
 
+                    if (!data) continue;
                     data.set(source.data, layer * mip.data.byteLength);
                     copiedBytes += source.data.byteLength;
                     if (copiedBytes >= 256 * 1024) {
@@ -118,6 +124,7 @@ export function* createStaticMeshTextureBatchJob(object: any, indices: ArrayLike
             texture.wrapS = first.wrapS;
             texture.wrapT = first.wrapT;
             copyTextureFiltering(first, texture);
+            if (streamed) registerArrayDetail(texture, textures);
             copyTextureLOD(first, texture);
             texture.anisotropy = first.anisotropy;
             texture.colorSpace = first.colorSpace;

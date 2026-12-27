@@ -5,7 +5,9 @@ import { openAssetCatalog, storeAssetCatalog } from "./asset-catalog";
 import { restorePackageAssets } from "./package-cache";
 import { getServedAssets, hasStreamedPack, isETC2 } from "../asset-source";
 import { readPreparedPart, receivePrepared, InvalidPreparedSector } from "./prepared-download";
+import { chooseEntry, prepareEntry } from "./prepared-entry";
 import { preparedSoundUri } from "./prepared-sounds";
+import { restoreDecorations } from "../decoders/prepared-decorations";
 import { restorePreparedBatches } from "../decoders/batch-data";
 import requestWebLock from "../web-lock";
 import { startLoadingStep } from "../../loading-profile";
@@ -25,7 +27,7 @@ export function reportSectorProgress(detail: SectorProgress_T, rejected?: Reject
     // Drop a malformed file from this pack's manifest in the worker and the page.
     // A replacement worker must not fetch it again while the original files retry.
     const assets = getServedAssets();
-    if (rejected && assets.version === rejected.version) delete assets.prepared?.[rejected.file];
+    if (rejected && assets.version === rejected.version) delete assets[rejected.variant ?? "prepared"]?.[rejected.file];
     if (progressHandler) progressHandler(detail, rejected);
     else globalThis.window?.dispatchEvent(new CustomEvent("l2-sector-progress", { detail }));
 }
@@ -55,12 +57,15 @@ function allowExtraRequests(settings: LoadSettings_T): boolean {
     return !connection?.saveData && !/2g$/.test(connection?.effectiveType) && isCacheWritable(settings);
 }
 
-async function downloadSector(sector: string, settings: LoadSettings_T, signal?: AbortSignal, cachedOnly = false): Promise<Blob | null> {
+async function downloadSector(sector: string, settings: LoadSettings_T, signal?: AbortSignal, cachedOnly = false): Promise<{ file: Blob, directory?: Blob } | null> {
     const file = cacheFileName(sector, settings);
-    const { version, preparedParts, preparedETC2 } = getServedAssets();
-    const parts = (isETC2 && preparedETC2?.[file]) || preparedParts?.[file];
+    const { version, preparedParts, preparedETC2, preparedETC2Entry, preparedDXTEntry } = getServedAssets();
     const fullSize = preparedSize(file, settings);
-    if (!fullSize || signal?.aborted || cachedOnly && !parts) return null;
+    if (!fullSize || signal?.aborted) return null;
+    const complete = (isETC2 && preparedETC2?.[file]) || preparedParts?.[file];
+    const entry = isETC2 ? preparedETC2Entry?.[file] : settings.rgbaTextures === false ? preparedDXTEntry?.[file] : undefined;
+    const parts = entry ? await chooseEntry(complete, entry, settings) : complete;
+    if (signal?.aborted || cachedOnly && !parts) return null;
 
     const bytes = parts ? parts.reduce((sum, [, size]) => sum + size, 0) : fullSize;
     const priority = signal ? "low" : "high";
@@ -116,11 +121,12 @@ async function downloadSector(sector: string, settings: LoadSettings_T, signal?:
                 signal?.removeEventListener("abort", cancel);
             }
             if (files.length !== parts.length) return null;
-            const result = new Blob(files);
+            const directory = parts === entry ? files[0] : undefined;
+            const result = new Blob(directory ? files.slice(1) : files);
             if (!isSerializedLibrary(await result.slice(0, 5).arrayBuffer())) throw new InvalidPreparedSector("Invalid prepared map");
             signal?.throwIfAborted();
             report(!downloaded ? "cache" : files.every(part => part instanceof File) ? "saved" : "memory");
-            return result;
+            return { file: result, directory };
         }
 
         report("downloading");
@@ -140,12 +146,12 @@ async function downloadSector(sector: string, settings: LoadSettings_T, signal?:
                 }
                 const data = await new Response(body).blob();
                 report("memory");
-                return data;
+                return { file: data };
             }
             await body.pipeTo(writable, { signal: aborted });
             const saved = await handle.getFile();
             report("saved");
-            return saved;
+            return { file: saved };
         }, true);
     } catch (error) {
         report(signal?.aborted ? "cancelled" : "fallback", error instanceof InvalidPreparedSector ? { file, version } : undefined);
@@ -230,10 +236,14 @@ export async function openCachedLibrary(sectorName: string, settings: LoadSettin
     const fileName = cacheFileName(sectorName, settings);
     if (!isCacheEnabled(settings) && !preparedSize(fileName, settings)) return null;
 
-    return requestWebLock(fileName, async () => {
-        const local = await getCachedFile(sectorName, settings);
-        const file = local ?? await downloadSector(sectorName, settings, undefined, skipPrepared);
+    return requestWebLock(fileName, () => read(false));
 
+    async function read(retryFull: boolean): Promise<SeekableLibrary_T | null> {
+        const local = retryFull ? null : await getCachedFile(sectorName, settings);
+        const assets = getServedAssets();
+        const variant = isETC2 ? "preparedETC2Entry" : "preparedDXTEntry";
+        const download = local ? null : await downloadSector(sectorName, settings, undefined, !retryFull && skipPrepared);
+        const file = local ?? download?.file;
         if (!file) return null;
 
         try {
@@ -241,6 +251,8 @@ export async function openCachedLibrary(sectorName: string, settings: LoadSettin
             if (/^\d{2}_\d{2}$/.test(sectorName) && seekable.library.sector?.join("_") !== sectorName)
                 throw new Error("Cached coordinates do not match " + sectorName);
             const library = seekable.library;
+            const layers = download?.directory ? await prepareEntry(seekable, download.directory) : [];
+            if (download?.directory && !library.preparedSounds) throw new Error("Incomplete entry map");
             if (library.preparedSounds) {
                 for (const [name, part] of library.preparedSounds) {
                     const sound = library.soundBlobCache.get(name);
@@ -248,7 +260,8 @@ export async function openCachedLibrary(sectorName: string, settings: LoadSettin
                     sound.uri = preparedSoundUri(part);
                 }
                 delete library.preparedSounds;
-                await hydrateLibraryFile(seekable, [library.geometries, library.staticMeshBatches]);
+                await hydrateLibraryFile(seekable, [library.geometries, library.staticMeshBatches, layers]);
+                restoreDecorations(layers);
                 restorePreparedBatches(library);
             }
             seekable.packageBuffers = new Set();
@@ -259,6 +272,14 @@ export async function openCachedLibrary(sectorName: string, settings: LoadSettin
             if (local) reportSectorFile(sectorName, settings, local, "cache");
             return seekable;
         } catch (e) {
+            // A valid digest can still describe a malformed optional directory.
+            // Reuse the unchanged parts under this lock before trying raw assets.
+            if (download?.directory && !retryFull && getServedAssets() === assets) {
+                console.warn(`[decode-cache] invalid entry for '${sectorName}', using the complete map:`, e);
+                reportSectorProgress({ sector: sectorName, state: "fallback", loaded: file.size, total: file.size },
+                    { file: fileName, version: assets.version, variant });
+                return read(true);
+            }
             reportSectorFile(sectorName, settings, file, "fallback");
             if (isAssetCatalog(sectorName) && file instanceof File) {
                 const dir = await getCacheDir(false);
@@ -268,7 +289,7 @@ export async function openCachedLibrary(sectorName: string, settings: LoadSettin
             console.warn(`[decode-cache] failed to open cached sector '${sectorName}', re-decoding:`, e);
             return null;
         }
-    });
+    }
 }
 
 export async function loadCachedLibraryBuffer(sectorName: string, settings: LoadSettings_T): Promise<ArrayBuffer | null> {

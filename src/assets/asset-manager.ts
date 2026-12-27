@@ -26,6 +26,8 @@ import { setETC2Textures } from "./asset-source";
 import { ETC2_PUNCH_FORMAT } from "./dds/etc-transcode";
 import type { ClientConfig_T, GameStrings_T, WorldGuide_T, MatineeScene_T, PlayerSkillInfo_T, UITexture_T } from "./decode-worker/decode-protocol";
 import { hasCachedLibrary, prefetchTown } from "./decode-worker/decode-cache";
+import { requestTextureDetail } from "../materials/texture-detail";
+import { readPreparedPart } from "./decode-worker/prepared-download";
 import { readPreparedSound } from "./decode-worker/prepared-sounds";
 import { findCacheFile } from "./decode-worker/cache-storage";
 import { refreshSoundBlobUris, revokeSoundUri } from "./sound-uris";
@@ -1722,6 +1724,9 @@ export class AssetManager implements IEngineComponent<GameManager> {
         }
     }
 
+    private readonly readTextureDetail = (part: import("./asset-source").PreparedPart_T, signal: AbortSignal) =>
+        readPreparedPart(part, this.loadSettings, { signal, priority: "low" });
+
     public async tick(renderManager: RenderManager) {
         if (this.isTicking) return; // avoid too many ticks running at the same time as the tick is done on before render so we defer sector loading
 
@@ -1729,6 +1734,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
             this.isTicking = true;
 
             if (!this.isStreaming) {
+                void requestTextureDetail(null);
                 const start = performance.now();
 
                 this.processPendingBuildSteps(start + this.gameManager.getBackgroundBudget());
@@ -1742,6 +1748,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
             const isWorldLoading = network.isWorldLoading();
             const teleportPosition = network.movement.getPendingTeleportPosition();
             this.decodeWorker.setWorldLoading(isWorldLoading || !!teleportPosition);
+            void requestTextureDetail(isWorldLoading || teleportPosition ? null : this.readTextureDetail);
             const maxConcurrentDecodes = isWorldLoading || teleportPosition ? Math.max(this.maxConcurrentDecodes, this.decodeWorker.getLoadingWorkerPoolSize()) : this.maxConcurrentDecodes;
             const cameraPosition = input.isFollowingPlayer() || isWorldLoading ? tmpCameraPosition.copy(renderManager.player.position) : renderManager.camera.getWorldPosition(tmpCameraPosition); // orbiting the player must not read as movement, it prefetched the whole 3x3 ring
             const [sx, sy] = renderManager.getSectorId(cameraPosition);

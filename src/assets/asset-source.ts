@@ -20,6 +20,8 @@ export type ServedAssets_T = {
     prepared?: Record<string, number>;
     preparedParts?: Record<string, PreparedPart_T[]>;
     preparedETC2?: Record<string, PreparedPart_T[]>;
+    preparedETC2Entry?: Record<string, PreparedPart_T[]>;
+    preparedDXTEntry?: Record<string, PreparedPart_T[]>;
 };
 
 type AssetEntry_T = { path: string; file?: File; read(): Promise<Blob | Uint8Array>; open?(): Promise<CabinetFileReader>; };
@@ -142,11 +144,16 @@ export function setServedAssets(assets: ServedAssets_T) {
             if (!/^\d{2}_\d{2}\.v\d+\.[0-9a-f]{8}\.bin$/.test(file) || !Number.isSafeInteger(bytes) || bytes < 13 || bytes > 512 * 1024 * 1024) continue;
             servedAssets.prepared[file] = bytes;
             if (!globalThis.crypto?.subtle) continue;
-            for (const key of ["preparedParts", "preparedETC2"] as const) {
+            for (const [key, entryKey] of [["preparedParts", "preparedDXTEntry"], ["preparedETC2", "preparedETC2Entry"]] as const) {
                 const start = assets[key]?.[file];
                 if (!Array.isArray(start) || !start.length || start.length > 64 || !start.every(isPreparedPart)) break;
                 servedAssets[key] ??= Object.create(null);
                 servedAssets[key][file] = start;
+                const entry = assets[entryKey]?.[file];
+                if (!Array.isArray(entry) || entry.length !== start.length + 1 || entry.length > 64 ||
+                    !entry.every(isPreparedPart) || entry[0][1] > 512 * 1024) continue;
+                servedAssets[entryKey] ??= Object.create(null);
+                servedAssets[entryKey][file] = entry;
             }
         }
     }

@@ -184,7 +184,8 @@ export function fetchTexture(library: DecodeLibrary, info: ITextureDecodeInfo): 
 
     if ((info as any).sharedTextureKey) info.buffer = restoreSharedTextureBuffer((info as any).sharedTextureKey, info.buffer);
 
-    const name = info?.name ? `${info.name}:${info.textureType}:${info.buffer?.byteLength ?? 0}` : undefined;
+    const name = info.preparedMips ? (info as any).sharedTextureKey :
+        info?.name ? `${info.name}:${info.textureType}:${info.buffer?.byteLength ?? 0}` : undefined;
     const namedTexture = name ? getWeakCacheValue(cacheTexturesByName, name) : undefined;
 
     if (namedTexture) return namedTexture;

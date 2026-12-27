@@ -1,5 +1,7 @@
 import { WebGLRenderer, LinearFilter, NearestFilter, LinearMipmapLinearFilter, NearestMipmapNearestFilter, RGBA_S3TC_DXT1_Format, RGBA_S3TC_DXT3_Format, RGBA_S3TC_DXT5_Format, RGB_ETC2_Format, RGBA_ETC2_EAC_Format } from "three";
 
+import { availableTextureLevel, nextDetailedTexture, textureUploaded } from "./texture-detail";
+
 const cacheTextureFilters = new WeakMap<THREE.Texture, [THREE.MinificationTextureFilter, THREE.MagnificationTextureFilter]>();
 const cacheTextureReferences = new Set<WeakRef<THREE.Texture>>();
 const textureFinalizer = new FinalizationRegistry<WeakRef<THREE.Texture>>(texture => cacheTextureReferences.delete(texture));
@@ -117,9 +119,18 @@ export function initSectorTexture(renderer: WebGLRenderer, texture: THREE.Textur
 }
 
 export function refineSectorTextures(renderer: WebGLRenderer, budget: number): void {
-    if (!previews.size || renderer !== textureRenderer) return;
+    if (renderer !== textureRenderer) return;
     const deadline = performance.now() + Math.min(budget, 1);
     let remaining = MAX_PIXELS_PER_FRAME;
+    while (remaining > 0) {
+        const texture = nextDetailedTexture();
+        if (!texture) break;
+        if (!renderer.properties.has(texture)) continue;
+        remaining -= pixels(texture);
+        texture.needsUpdate = true;
+        renderer.initTexture(texture);
+        if (performance.now() >= deadline) return;
+    }
     for (const texture of previews.keys()) {
         remaining -= pixels(texture);
         if (remaining < 0) break;
@@ -133,7 +144,7 @@ export function refineSectorTextures(renderer: WebGLRenderer, budget: number): v
 function updateTextureLOD(texture: THREE.Texture): void {
     const bounds = cacheTextureLOD.get(texture);
     if (bounds) updateBoundTexture(texture, (gl, target) => {
-        const preview = previews.get(texture) ?? 0;
+        const preview = Math.max(previews.get(texture) ?? 0, availableTextureLevel(texture));
         if (preview && !texture.source.dataReady) {
             const compressed = texture as THREE.CompressedArrayTexture;
             for (let level = preview; level < compressed.mipmaps.length; level++) {
@@ -174,6 +185,7 @@ export function registerTextureLOD(texture: THREE.Texture, bounds: [number, numb
 
     texture.onUpdate = function () {
         if (texture.source?.dataReady) forgetPreview(texture);
+        textureUploaded(texture);
         updateTextureLOD(texture);
         if (onUpdate) onUpdate.call(this, texture);
     };
