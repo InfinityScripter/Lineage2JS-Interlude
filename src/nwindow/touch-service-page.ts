@@ -1,5 +1,6 @@
 import "../../style/town-board.scss";
-import { huntRows, type ServiceRow } from "./hunt-panel";
+import { useRussian } from "../preferences";
+import { huntRows, type ServiceButton, type ServiceRow } from "./hunt-panel";
 import type { HtmlToken_T } from "./nc-html-viewer";
 
 // Read text and commands from the same parsed rows as the classic client. Never mount server markup.
@@ -22,6 +23,17 @@ function boardRows(tokens: HtmlToken_T[]): ServiceRow[] | null {
         }
     }
     return rows;
+}
+
+function destinationRows(tokens: HtmlToken_T[], ru: boolean): ServiceRow[] | null {
+    const buttons: ServiceButton[] = [];
+    for (const { tag, isOpen, attrs } of tokens) {
+        if (!isOpen || tag !== "BUTTON" || !attrs.ACTION?.startsWith("bypass _bbsteleport;")) continue;
+        if (!attrs.VALUE || attrs.ACTION !== "bypass _bbsteleport;" + attrs.VALUE) return null;
+        buttons.push({ label: attrs.VALUE, action: attrs.ACTION });
+    }
+    if (!buttons.length) return null;
+    return [{ view: "heading", title: ru ? "Куда переместиться?" : "Choose a town" }, { view: "actions", buttons }];
 }
 
 function npcRows(body: HtmlToken_T["attrs"], tokens: HtmlToken_T[]): ServiceRow[] | null {
@@ -48,9 +60,15 @@ function npcRows(body: HtmlToken_T["attrs"], tokens: HtmlToken_T[]): ServiceRow[
 export function createTouchService(parent: HTMLElement, tokens: HtmlToken_T[], dispatch: (action: string) => void,
     classic: () => Promise<void>, close: () => void): HTMLElement | null {
     const body = tokens.find(token => token.tag === "BODY" && token.isOpen)?.attrs;
-    if (!body?.SERVICE) return null;
-    const board = parent.dataset.window === "community" && (body.SERVICE === "buffer" || body.SERVICE === "merchant");
-    const rows = board ? boardRows(tokens) : parent.dataset.window === "npc" ? npcRows(body, tokens) : null;
+    if (!body) return null;
+    const board = parent.dataset.window === "community";
+    const ru = !board || useRussian();
+    const shop = body.SERVICE === "buffer" || body.SERVICE === "merchant";
+    const gate = board && tokens.find(t => t.isOpen && t.tag === "BUTTON" && t.attrs.ACTION === "bypass _bbstop;gatekeeper/main.html");
+    let rows: ServiceRow[] = null;
+    if (board && shop) rows = boardRows(tokens);
+    else if (gate && !body.SERVICE) rows = destinationRows(tokens, ru);
+    else if (parent.dataset.window === "npc" && body.SERVICE) rows = npcRows(body, tokens);
     if (!rows) return null;
 
     const page = document.createElement("section"), header = document.createElement("header"), list = document.createElement("div");
@@ -86,18 +104,19 @@ export function createTouchService(parent: HTMLElement, tokens: HtmlToken_T[], d
     }
     if (!header.childElementCount || !list.querySelector("button")) return null;
 
-    const original = button(header, board ? "Вся доска" : body.SERVICE === "hunt" ? "Все настройки" : "Как на ПК", async () => {
+    if (shop && gate) button(header, ru ? "Телепорт" : "Teleport", () => dispatch(gate.attrs.ACTION));
+    const original = button(header, board ? (ru ? "Вся доска" : "Full board") : body.SERVICE === "hunt" ? "Все настройки" : "Как на ПК", async () => {
         original.disabled = true;
-        original.textContent = "Загрузка…";
+        original.textContent = ru ? "Загрузка…" : "Loading…";
         try {
             await classic();
         } catch (error) {
             console.warn("Could not load the classic dialog.", error);
-            original.textContent = "Повторить";
+            original.textContent = ru ? "Повторить" : "Retry";
             original.disabled = false;
         }
     });
-    button(header, "Закрыть", close);
+    button(header, ru ? "Закрыть" : "Close", close);
     page.append(header, list);
     return parent.appendChild(page);
 }

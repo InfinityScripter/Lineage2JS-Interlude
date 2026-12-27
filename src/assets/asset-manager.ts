@@ -1736,6 +1736,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
 
             this.lastCameraPosition.copy(cameraPosition);
             this.lastCameraSampleTime = now;
+            const previousLevel = renderManager.getLevel();
             network.actors.updateWorldLevel();
 
             this.l2SeamlessMaps.clear();
@@ -1744,6 +1745,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
             if (pawnSector && !pawnSector.isRetired)
                 pawnSector.collectL2SeamlessMaps(renderManager.player, this.l2SeamlessMaps);
 
+            let previousSectorId: string = null;
             for (const sector of sectorsLoaded) {
                 const sectorIdx = `${sector.index.x}_${sector.index.y}`;
 
@@ -1756,11 +1758,13 @@ export class AssetManager implements IEngineComponent<GameManager> {
                     continue;
                 }
 
-                if (teleported || now - sector.lastInRangeTime >= SECTOR_RETIRE_DELAY_MS) this.retireSector(renderManager, sector);
+                if (sector === previousLevel && isTouchMode()) previousSectorId = sectorIdx;
+                else if (teleported || now - sector.lastInRangeTime >= SECTOR_RETIRE_DELAY_MS) this.retireSector(renderManager, sector);
             }
 
             let start = performance.now();
 
+            if (previousSectorId) this.unloadAlwaysLoaded(renderManager, previousSectorId, previousLevel);
             this.destroyExpiredSectors(renderManager, teleported);
             this.gameManager.addBackgroundTime(performance.now() - start);
             start = performance.now();

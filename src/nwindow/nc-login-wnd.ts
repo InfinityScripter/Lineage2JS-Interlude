@@ -59,9 +59,11 @@ export class NCLoginWnd { // NCLoginWnd: NCGodWnd::OnCreate 0x100910a0 places it
         }
         const ru = useRussian();
         const labels = ru ? {
-            ready: "Связь прервалась", connecting: "Подключаемся…", waiting: "Ждём выхода героя из игры…", retry: "Нет связи с сервером"
+            ready: "Связь прервалась", area: "Не удалось загрузить локацию", connecting: "Подключаемся…",
+            waiting: "Ждём выхода героя из игры…", retry: "Нет связи с сервером"
         } : {
-            ready: "Connection lost", connecting: "Reconnecting…", waiting: "Waiting for your character to log out…", retry: "Server unavailable"
+            ready: "Connection lost", area: "Could not load the area", connecting: "Reconnecting…",
+            waiting: "Waiting for your character to log out…", retry: "Server unavailable"
         };
         if (!this.reconnect) {
             const card = this.reconnect = document.createElement("section");

@@ -19,6 +19,7 @@ import PacketReader from "./packet-reader";
 import type { NetObject_T } from "./network-actors";
 import { setVector } from "./network-location";
 import { setLoadingProgress, loadingTexts } from "../loading-progress";
+import { isTouchMode } from "../touch/touch-mode";
 import type { Vector3Arr } from "@l2js/engine";
 
 type NetVehicle_T = { actor: Vehicle, actorReady: Promise<void>, objectId: number, position: Vector3, heading: number, destination: Vector3, moveSpeed: number, rotationSpeed: number, isStarted: boolean, riders: Map<number, Vector3> };
@@ -56,6 +57,7 @@ export class NetworkMovement {
     protected readonly teleportPosition = new Vector3();
     protected teleportPending = false;
     protected teleportLoading = false;
+    public retryDestination: (() => void) = null;
 
     public constructor(protected readonly network: NetworkManager) {}
 
@@ -309,6 +311,7 @@ export class NetworkMovement {
 
         if (object.kind === "user") {
             this.network.actors.teleportGeneration++;
+            this.retryDestination?.();
             this.network.ui.setHunting(false); // the server stops auto hunting on a teleport
             this.network.actors.clearKnownObjects();
         }
@@ -359,11 +362,25 @@ export class NetworkMovement {
     }
 
     public cancelTeleport(): void {
+        this.retryDestination?.();
         this.teleportLoading = false;
         if (!this.teleportPending) return;
 
         this.teleportPending = false;
         this.network.getParent().getComponent("render").resetScreenFade();
+    }
+
+    protected waitForDestinationRetry(delay: number): Promise<void> {
+        return new Promise(resolve => {
+            const resume = () => {
+                if (this.retryDestination !== resume) return;
+                window.clearTimeout(timer);
+                this.retryDestination = null;
+                resolve();
+            };
+            const timer = window.setTimeout(resume, delay);
+            this.retryDestination = resume;
+        });
     }
 
     protected async finishTeleport() {
@@ -403,7 +420,8 @@ export class NetworkMovement {
 
             await this.network.session.waitForWorld(waitForAreaLoad(asset, render,
                 () => this.network.actors.inWorld && generation === this.network.actors.teleportGeneration,
-                USE_VERY_NARROW_FOG_FOR_TELEPORT ? 1 : undefined));
+                USE_VERY_NARROW_FOG_FOR_TELEPORT ? 1 : undefined,
+                isTouchMode() && !this.network.isPlayingReplay() ? delay => this.waitForDestinationRetry(delay) : undefined));
 
             if (!this.network.actors.inWorld || generation !== this.network.actors.teleportGeneration) return;
             if (isRecovering) this.network.actors.resumeWorld(render.getSector(render.player.position));

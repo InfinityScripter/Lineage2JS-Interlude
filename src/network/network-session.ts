@@ -33,7 +33,7 @@ const LOGOUT_WINDOW_MS = 3000;
 const RETURN_WINDOW_MS = 5 * 60_000;
 const LOGIN_TIMEOUT_MS = 40_000;
 type ReturnTarget = { server: number, charId: number, name: string, expires: number, busy: boolean };
-export type ReturnState = "ready" | "connecting" | "waiting" | "retry";
+export type ReturnState = "ready" | "area" | "connecting" | "waiting" | "retry";
 
 export class NetworkSession {
     public login: LoginClient = null;
@@ -120,7 +120,7 @@ export class NetworkSession {
         if (game !== this.game || !this.network.actors.inWorld || !this.loginPassword || this.gmTransfer || game.isPlayingReplay()) return;
         game.onClose = null;
         game.close();
-        await this.onDisconnected(this.network.ui.getSystemMessage(SystemMessage_T.DisconnectedFromServer), true);
+        await this.onDisconnected(this.network.ui.getSystemMessage(SystemMessage_T.DisconnectedFromServer), "connection");
         await this.reconnect();
     }
 
@@ -271,7 +271,7 @@ export class NetworkSession {
             game.onClose = (code, reason) => {
                 if (this.game !== game) return;
                 console.warn(`Game server closed the connection (${code} ${reason}).`);
-                void this.onDisconnected(this.network.ui.getSystemMessage(SystemMessage_T.DisconnectedFromServer), true);
+                void this.onDisconnected(this.network.ui.getSystemMessage(SystemMessage_T.DisconnectedFromServer), "connection");
             };
 
             this.gameServerUrl = login.getGameServerUrl(server);
@@ -408,11 +408,11 @@ export class NetworkSession {
 
     public restoreCharacter(slot: number) { this.game.characterRestore(slot); }
 
-    public async onDisconnected(reason: string, connectionLost = false) {
+    public async onDisconnected(reason: string, interruption?: "connection" | "area") {
         window.clearTimeout(this.loginTimer);
         const actor = this.network.actors, entry = this.characters[this.selectedSlot];
         const isLogout = Date.now() - this.logoutTime < LOGOUT_WINDOW_MS;
-        const offer = connectionLost && !isLogout && actor.inWorld && entry && entry.charId === actor.userId &&
+        const offer = interruption && !isLogout && actor.inWorld && entry && entry.charId === actor.userId &&
             this.serverId && this.loginPassword && !this.gmTransfer && !this.network.isPlayingReplay() && isTouchMode();
         if (this.gmTransfer) this.gmTransfer.error = reason;
         this.network.leaveWorld();
@@ -420,9 +420,10 @@ export class NetworkSession {
         this.sessionKey = null;
         if (offer) {
             this.returnTarget = { server: this.serverId, charId: entry.charId, name: entry.name, expires: Date.now() + RETURN_WINDOW_MS, busy: false };
-            this.setReturnState("ready");
-        } else if (connectionLost && this.returnTarget?.busy && this.returnTarget.expires > Date.now()) this.setReturnState("retry");
-        else this.forgetLogin();
+            this.setReturnState(interruption === "area" ? "area" : "ready");
+        } else if (interruption && this.returnTarget?.busy && this.returnTarget.expires > Date.now()) {
+            this.setReturnState(interruption === "area" ? "area" : "retry");
+        } else this.forgetLogin();
         await this.showLogin(this.loginUrl);
         if (!this.game && !this.returnTarget) this.network.ui.showMessage(reason);
     }
@@ -466,7 +467,7 @@ export class NetworkSession {
             await this.reportWorldEntryFailure("Unable to enter the world", error, async reason => {
                 game.onClose = null;
                 game.close();
-                await this.onDisconnected(reason);
+                await this.onDisconnected(reason, "area");
             });
         }
     }

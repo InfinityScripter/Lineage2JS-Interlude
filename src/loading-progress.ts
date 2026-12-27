@@ -18,6 +18,7 @@ export const loadingTexts = {
     loginLighting(): LoadingText_T { return { stage: "Preparing login textures and lighting" }; },
     worldData(): LoadingText_T { return { stage: "Waiting for world data" }; },
     destination(): LoadingText_T { return { stage: "Loading destination" }; },
+    retryDestination(): LoadingText_T { return { stage: "Retrying map download" }; },
     destinationResponse(): LoadingText_T { return { stage: "Waiting for destination server response" }; },
     playerAppearance(): LoadingText_T { return { stage: "Loading player appearance" }; },
     skills(): LoadingText_T { return { stage: "Loading skills" }; },
