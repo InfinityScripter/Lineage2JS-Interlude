@@ -1072,10 +1072,14 @@ export class SectorObject extends GameObject {
         return null;
     }
 
-    public getLevelActor(index: number): ScriptHost_T | null {
+    public getLevelActor(index: number, iteratorClass?: string): ScriptHost_T | null {
         if (!Number.isInteger(index) || index < 0 || index >= this.arrLevelActors.length) throw new Error(`Invalid actor slot '${index}' in '${this.name}'`);
         if (this.arrLevelActors[index] !== undefined) return this.arrLevelActors[index];
         if (!this.staticMeshGroup) throw new Error(`Level actors in '${this.name}' are not ready`);
+
+        // A class query should not construct every unrelated static mesh and start its scripts.
+        const info = this.arrLevelActorRecords[index];
+        if (iteratorClass && !this.scriptVM.isClassChildOf(info.scriptClassId, iteratorClass)) return null;
 
         if (!this.levelActorHostsReady) {
             this.traverse((object: any) => {
@@ -1085,7 +1089,6 @@ export class SectorObject extends GameObject {
             this.levelActorHostsReady = true;
         }
 
-        const info = this.arrLevelActorRecords[index];
         let actor = this.cacheLevelActorObjects.get(info.uuid);
         const mesh = this.staticMeshMap.get(info.uuid) as any;
 

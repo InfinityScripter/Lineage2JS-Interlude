@@ -80,7 +80,7 @@ type ObjectName_T = { names: Map<string, WeakRef<ScriptHost_T>>, name: string, o
 type ScriptObjectClasses_T = { parents: Map<string, string | null>, aliases: Map<string, string>, vm?: WeakRef<UnScriptVM> };
 type ScriptResource_T = ScriptHost_T & { isScriptResource: true, scriptObjectPath: string };
 
-export type ScriptLevelActors_T = { getFirstDynamicActor(): number, getLevelActorCount(): number, getLevelActor(index: number): ScriptHost_T | null, addLevelActor(actor: ScriptHost_T): void, removeLevelActor(actor: ScriptHost_T): void };
+export type ScriptLevelActors_T = { getFirstDynamicActor(): number, getLevelActorCount(): number, getLevelActor(index: number, iteratorClass?: string): ScriptHost_T | null, addLevelActor(actor: ScriptHost_T): void, removeLevelActor(actor: ScriptHost_T): void };
 export type ScriptTraceQuery_T = { sourceActor: ScriptHost_T, start: Vector3Arr, end: Vector3Arr, extent: Vector3Arr, traceActors: boolean, material: boolean };
 export type ScriptTraceResult_T = { actor: ScriptHost_T, location: Vector3Arr, normal: Vector3Arr, material: ScriptValue_T };
 export type ScriptLevel_T = ScriptLevelActors_T & { singleLineCheck(query: ScriptTraceQuery_T): ScriptTraceResult_T | null };
@@ -810,7 +810,7 @@ class ScriptExecutor {
                         const level = getLevelActors(context);
 
                         if (index >= level.getLevelActorCount()) break;
-                        actor = level.getLevelActor(index++);
+                        actor = level.getLevelActor(index++, baseClass);
                     } else {
                         const touching = getProperty(context, "Touching") as ScriptHost_T[];
 
