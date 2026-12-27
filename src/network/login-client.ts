@@ -4,6 +4,7 @@ import PacketReader from "./packet-reader";
 import PacketWriter from "./packet-writer";
 import { L2Blowfish, LOGIN_RSA_BLOCK_SIZE, LOGIN_SESSION_KEY_SIZE, buildLoginCredentials, encryptRSANoPadding, openInitPacket, openLoginPacket, sealLoginPacket, unscrambleModulus } from "./l2-crypt";
 import SystemMessage_T from "../nwindow/system-message";
+import { isTouchMode } from "../touch/touch-mode";
 
 const LOGIN_PROTOCOL_REVISION = 0xc621;
 const PING_SOCKET_KEEP_MS = 45000;
@@ -49,7 +50,9 @@ const LOGIN_FAIL_MESSAGES: Record<number, number[]> = { // NWindow 0x1006f1d0 On
 };
 
 export class LoginClient {
-    protected readonly socket = new L2Socket();
+    // A password prompt can suspend the page during login. Keep the connection
+    // in the same kind of isolated worker as the game, but never replay login packets.
+    protected readonly socket = new L2Socket(isTouchMode() && typeof SharedWorker !== "undefined" ? url => new GameSocket(url, false) : undefined);
     protected blowfish: L2Blowfish = null;
     protected readonly received: PacketReader[] = [];
     protected waiting: { resolve: (packet: PacketReader) => void, reject: (error: Error) => void } = null;
