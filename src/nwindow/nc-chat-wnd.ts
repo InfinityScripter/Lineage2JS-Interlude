@@ -80,7 +80,7 @@ export class NCChatWnd { // NCChatWnd (vtable 0x101acbc8): NCConsole 0x10062948 
     protected sentMessageIndex = 0;
     protected draftMessage = "";
 
-    public onSend: (text: string, type: number, target: string) => void = null;
+    public onSend: (text: string, type: number, target: string) => boolean | void = null;
     public onBuildCommand: (command: string) => void = null;
     public onCommand: (command: string, isShift: boolean) => void = null;
     public onExpandText: (text: string) => string = null;
@@ -455,8 +455,8 @@ export class NCChatWnd { // NCChatWnd (vtable 0x101acbc8): NCConsole 0x10062948 
         }
 
         if (!this.onSend) return true;
+        if (this.onSend(message.text, message.type, message.target) === false) return false;
         if (message.target) this.rememberTell(message.target);
-        this.onSend(message.text, message.type, message.target);
         return true;
     }
 

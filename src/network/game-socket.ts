@@ -41,7 +41,7 @@ type SocketPort_T = {
 
 function runGameSocket(closeCode: typeof EWebSocketCloseCode_T, scope: SocketPort_T) {
     const protocol = "cf-retry-v1", dataFrame = 0, ackFrame = 1, tokenFrame = 2, resumeFrame = 3, resumedFrame = 4, startFrame = 5;
-    const retryDelays = [250, 500, 1000, 2000, 3000];
+    const retryDelays = [250, 500, 1000, 2000];
     const sendQueue: Uint8Array[] = [];
     let socket: WebSocket, url: string, token: Uint8Array = null;
     let pendingBytes = 0, pendingMessages = 0, lastReceivedAt: number = null, hadError = false;
@@ -75,11 +75,9 @@ function runGameSocket(closeCode: typeof EWebSocketCloseCode_T, scope: SocketPor
     }
 
     function retry() {
-        if (attempt === retryDelays.length) {
-            failRetry();
-            return;
-        }
-        retryTimer = self.setTimeout(() => connect(true), retryDelays[attempt++]);
+        // Fast failures while offline must not shorten the 12-second deadline.
+        const delay = retryDelays[Math.min(attempt++, retryDelays.length - 1)];
+        retryTimer = self.setTimeout(() => connect(true), delay);
     }
 
     function deliver(data: ArrayBuffer | string) {
@@ -130,7 +128,7 @@ function runGameSocket(closeCode: typeof EWebSocketCloseCode_T, scope: SocketPor
             }
             if (opened && !retrying) {
                 if (type === ackFrame && frame.byteLength === 5 && acknowledge(frame.getUint32(1))) return;
-                if (type === dataFrame && frame.byteLength >= 3 && received < 0x7fffffff) {
+                if (type === dataFrame && frame.byteLength > 1 && received < 0x7fffffff) {
                     if (deliver(data.slice(1))) socket.send(counterFrame(ackFrame, ++received));
                     return;
                 }
@@ -266,9 +264,9 @@ function offerRetryProtocol(url: string): boolean {
     if (option !== null) return option !== "0";
     if (!document.documentElement?.hasAttribute("data-direct-game-socket")) return true;
 
-    // The local site's game proxy speaks raw packets and cannot accept a subprotocol.
     const endpoint = new URL(url, location.href);
-    return endpoint.host !== location.host || !/^\/ws\/(?:[\w-]+\/)?game$/.test(endpoint.pathname);
+    if (endpoint.host !== location.host || !/^\/ws\/(?:[\w-]+\/)?game$/.test(endpoint.pathname)) return true;
+    return document.documentElement.hasAttribute("data-game-retry") && isTouchMode();
 }
 
 export class GameSocket {

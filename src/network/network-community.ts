@@ -1201,7 +1201,7 @@ export class NetworkCommunity {
 
     public deleteFriend(name: string) { if (this.network.actors.inWorld) this.network.session.game.requestFriendDel(name); }
 
-    public sendFriendMessage(receiver: string, message: string) { if (this.network.actors.inWorld) this.network.session.game.requestSendFriendMsg(message, receiver); }
+    public sendFriendMessage(receiver: string, message: string) { return this.network.actors.inWorld && this.network.session.game.requestSendFriendMsg(message, receiver); }
 
     public block(type: GamePackets.BlockType_T, name: string = null) { if (this.network.actors.inWorld) this.network.session.game.requestBlock(type, name); }
 

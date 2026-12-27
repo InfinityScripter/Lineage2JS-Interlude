@@ -1,4 +1,4 @@
-import { preferences } from "../preferences";
+import { preferences, useRussian } from "../preferences";
 import NCBroadcastObserverWnd from "./nc-broadcast-observer-wnd";
 import NCBroadcastGMWnd from "./nc-broadcast-gm-wnd";
 import type { EventMatchState_T } from "../network/network-event-match";
@@ -186,7 +186,7 @@ const TOUCH_CAMERA_ASSIST = 0.9; // radians a second when running sideways
 const TOUCH_STATUS_HEIGHT = 90;
 const TOUCH_CHAT_BUTTON = 40; // CSS pixels
 const TOUCH_NAME_REACH = 4;
-const TOUCH_CHAT_TOP = -24; // 74 px above the folded lines are hidden
+const TOUCH_CHAT_HEADER = 74; // top inset of .ndom-chat-compact
 const TOUCH_CHAT_FOOTER = 46; // tabs and the input line stay below the screen while the chat is folded
 const RADAR_WIDTH = 128;
 const RADAR_HEIGHT = 96;
@@ -203,6 +203,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
     protected pendingTutorial: string = null;
     protected touchAttackTimer = 0;
     protected isTouchChatOpen = false;
+    protected connectionStatus: HTMLElement = null;
     protected playerStatusWnd: PlayerStatusWndView_T = null;
     protected petStatusWnd: PetStatusWndView_T = null;
     protected partyWnd: PartyWndView_T = null;
@@ -598,10 +599,17 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
     public addPartyMember(member: GamePackets.PartyMember_T, leaderId: number, lootType: GamePackets.PartyLootType_T) {
         this.partyWnd.addMember(member, leaderId, lootType);
         this.botsWnd.onPartyMember(member.name);
+        if (this.isTouch && this.partyWnd.getCount() === 1) this.placeTouch();
     }
     public updatePartyMember(member: GamePackets.PartyMember_T) { this.partyWnd.updateMember(member); }
-    public deletePartyMember(name: string) { this.partyWnd.deleteMember(name); }
-    public deleteAllPartyMembers() { this.partyWnd.deleteAll(); }
+    public deletePartyMember(name: string) {
+        this.partyWnd.deleteMember(name);
+        if (this.isTouch && !this.partyWnd.isVisible()) this.placeTouch();
+    }
+    public deleteAllPartyMembers() {
+        this.partyWnd.deleteAll();
+        if (this.isTouch) this.placeTouch();
+    }
     public showQuestInfo() { this.questListInfoWnd.show(); }
     public showCalculator(itemId: number) { if (itemId === 4393) this.calcWnd.show(); } // NWindow 0x10069840 only opens for the Calculator item
     public async showXMasSeal(itemId: number) { await this.xmasSealWnd.toggle(itemId); }
@@ -1276,7 +1284,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
             this.partyWaitWnd.setLevels(detail.minLevel, detail.maxLevel);
             this.partyWaitWnd.open(isOwner);
         };
-        this.partyRoomWnd.onChat = text => { if (!this.chatWnd.dispatchCommand(text, this.inputShift)) network.say(text, GamePackets.Say2_T.PARTYROOM_ALL); };
+        this.partyRoomWnd.onChat = text => this.chatWnd.dispatchCommand(text, this.inputShift) || network.say(text, GamePackets.Say2_T.PARTYROOM_ALL);
         this.trainWnd = this.skin.createTrainWnd(this.layer);
         this.trainWnd.getReputation = () => network.getClanInfo()?.reputation ?? 0;
         this.trainWnd.onInfo = (id, level) => network.requestEnchantSkillInfo(id, level);
@@ -2090,8 +2098,11 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
             const y = chatTop - this.chatWnd.inputExtension - Math.ceil(TOUCH_CHAT_BUTTON / cssScale);
 
             layer.place(this.chatWnd.element, Math.max(left, Math.min(width - right - chatWidth, x)), y);
-        } else if (space < chatWidth * 0.9) layer.place(this.chatWnd.element, Math.trunc((width - chatWidth) / 2), TOUCH_CHAT_TOP); // a small phone: the folded lines go under the target window
-        else layer.place(this.chatWnd.element, chatLeft, chatTop + TOUCH_CHAT_FOOTER);
+        } else if (space < chatWidth) {
+            const partyWidth = this.partyWnd.isVisible() ? parseFloat(this.partyWnd.element.style.width) : 0;
+            const end = width - right - chatWidth;
+            layer.place(this.chatWnd.element, isMirrored ? end : Math.min(left + partyWidth, end), Math.trunc(height / 2) - TOUCH_CHAT_HEADER);
+        } else layer.place(this.chatWnd.element, chatLeft, chatTop + TOUCH_CHAT_FOOTER);
         this.shortCutWnd.setTouchLayout({ scale: TOUCH_SLOT_SCALE * size / cssScale, insetX: (isMirrored ? left : right) + slotsX / cssScale, insetY: bottom + slotsY / cssScale, isMirrored });
         this.shortCutWnd.placeOnScreen(width, height);
 
@@ -2116,7 +2127,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         this.touchHud.place();
         this.touchHud.placeRadar(window.innerWidth - insets.right - RADAR_WIDTH * cssScale, 0, RADAR_WIDTH * cssScale, RADAR_HEIGHT * cssScale);
 
-        const buttonX = (isMirrored ? width - right : menuX) * cssScale - 40, buttonY = RADAR_HEIGHT * cssScale + 4;
+        const buttonX = isMirrored ? (width - right) * cssScale - 40 : menuX * cssScale + 40, buttonY = RADAR_HEIGHT * cssScale + 4;
 
         this.touchHud.placeButton("options", isMirrored ? buttonX - 36 : buttonX, buttonY);
         this.touchHud.placeButton("fullscreen", isMirrored ? buttonX : buttonX - 36, buttonY);
@@ -2574,9 +2585,24 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
     protected showChatBtn(button: TutorialBtnView_T, id: number) { button.show(id, parseInt(this.chatWnd.element.style.top) - (this.options.game.systemMsgWnd ? 130 : 0)); }
     public setReplayRecording(visible: boolean) { this.recordMark.setVisible(visible && this.screen === "world"); }
 
+    protected showConnectionStatus(retrying: boolean) {
+        if (retrying === !!this.connectionStatus) return;
+        if (!retrying) {
+            this.connectionStatus.remove();
+            this.connectionStatus = null;
+            return;
+        }
+        const status = this.connectionStatus = document.createElement("div");
+        status.className = "touch-resume";
+        status.setAttribute("role", "status");
+        status.textContent = useRussian() ? "Восстанавливаем связь…" : "Reconnecting…";
+        document.body.append(status);
+    }
+
     public tick(deltaTime: number) {
         if (!this.communityWnd) return;
 
+        if (this.isTouch) this.showConnectionStatus(this.screen === "world" && !!this.manNetwork.getGameClient()?.isRetrying());
         this.abnormalStatusWnd.tick(deltaTime / 1000);
         for (const wnd of this.olympiadAbnormalWnds) wnd.tick(deltaTime / 1000);
 
@@ -4137,6 +4163,8 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
 
     protected toggleHunting() {
         if (performance.now() - this.huntPressTime < 3000) return;
+        // Only one Stop can wait for the connection. Starting requires a live link.
+        if (this.manNetwork.getGameClient()?.isRetrying() && (!this.isHunting || this.huntPressTime !== -Infinity)) return;
         this.huntPressTime = performance.now();
         this.manNetwork.say(`.play ${this.isHunting ? "stop" : "start"}`, GamePackets.Say2_T.ALL);
     }
@@ -4152,7 +4180,8 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         }
         const isHunting = button[1] === "stop", isChanged = isHunting !== this.isHunting;
 
-        const requested = performance.now() - this.huntPressTime <= 3000;
+        // A phone can receive the reply to either button after reconnecting.
+        const requested = this.isTouch ? this.huntPressTime !== -Infinity : performance.now() - this.huntPressTime <= 3000;
         this.setHunting(isHunting);
         if (!requested || !isChanged) return false; // show the reason for a rejected start
 
@@ -4160,7 +4189,8 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         if (!isHunting || this.isHuntChecked) return true;
 
         this.isHuntChecked = true;
-        return html.includes("Skill preset: Auto") || /\.play attack"[^>]*CheckBox_checked/.test(html);
+        return html.includes("Skill preset: Auto") || (this.isTouch && html.includes("Skill preset: Manual")) ||
+            /\.play attack"[^>]*CheckBox_checked/.test(html);
     }
 
     protected openShop() { this.communityWnd.openTab(0, "bypass _bbstop;merchant/main.html"); } // the merchant page of the board, the server decides who may open it

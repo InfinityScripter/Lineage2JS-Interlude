@@ -124,7 +124,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
     public deleteCharacter(slot: number) { return this.session.deleteCharacter(slot); }
     public restoreCharacter(slot: number) { return this.session.restoreCharacter(slot); }
 
-    public say(text: string, type: GamePackets.Say2_T, target: string = null) { this.session.game.say2(text, type, target); }
+    public say(text: string, type: GamePackets.Say2_T, target: string = null) { return this.session.game.say2(text, type, target); }
 
     public expandCommandTokens(tokens: string[]): string[] {
         for (let i = 1; i < tokens.length; i++) {

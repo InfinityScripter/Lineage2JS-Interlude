@@ -24,7 +24,7 @@ export class NCPartyRoomWnd {
     public onKick: (objectId: number) => void = null;
     public onInvite: (name: string, lootType: PartyLootType_T) => void = null;
     public onTerminate: (mode: PartyRoomRole_T) => void = null;
-    public onChat: (text: string) => void = null;
+    public onChat: (text: string) => boolean | void = null;
     public onWaitingList: (detail: PartyMatchDetail_T, isOwner: boolean) => void = null;
     protected readonly header: HTMLDivElement;
     protected readonly chat: NDomScrollPane_T;
@@ -57,7 +57,7 @@ export class NCPartyRoomWnd {
             event.preventDefault();
             const text = this.input.getValue();
 
-            if (text && this.onChat) this.onChat(text);
+            if (text && this.onChat && this.onChat(text) === false) return;
             this.input.setValue("");
         });
         layer.button(this.element, 173, 457, 66, 21, TEX_BUTTON, TEX_BUTTON_DOWN, null, manager.getSysString(SysString_T.PartyWaiting), () => { if (this.detail && this.onWaitingList) this.onWaitingList(this.detail, this.mode === PartyRoomRole_T.Owner); });
