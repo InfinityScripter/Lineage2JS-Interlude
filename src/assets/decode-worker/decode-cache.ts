@@ -50,6 +50,11 @@ export function reportSectorFile(sector: string, settings: LoadSettings_T, file:
         reportSectorProgress({ sector, state, loaded: file.size, total: file.size });
 }
 
+function allowExtraRequests(settings: LoadSettings_T): boolean {
+    const connection = (navigator as any).connection;
+    return !connection?.saveData && !/2g$/.test(connection?.effectiveType) && isCacheWritable(settings);
+}
+
 async function downloadSector(sector: string, settings: LoadSettings_T, signal?: AbortSignal, cachedOnly = false): Promise<Blob | null> {
     const file = cacheFileName(sector, settings);
     const { version, preparedParts, preparedETC2 } = getServedAssets();
@@ -58,6 +63,7 @@ async function downloadSector(sector: string, settings: LoadSettings_T, signal?:
     if (!fullSize || signal?.aborted || cachedOnly && !parts) return null;
 
     const bytes = parts ? parts.reduce((sum, [, size]) => sum + size, 0) : fullSize;
+    const priority = signal ? "low" : "high";
     let received = 0, lastUpdate = 0;
     const report = (state: SectorProgress_T["state"], rejected?: RejectedSector_T) =>
         reportSectorProgress({ sector, state, loaded: received, total: bytes }, rejected);
@@ -73,32 +79,52 @@ async function downloadSector(sector: string, settings: LoadSettings_T, signal?:
     try {
         if (parts) {
             const files: Blob[] = [];
-            let offset = 0, downloaded = false;
-            for (const part of parts) {
-                const onBytes = (count: number) => {
-                    if (!downloaded) report("downloading");
-                    downloaded = true;
-                    progress(offset + count);
-                };
-                const data = await readPreparedPart(part, settings, { signal, cachedOnly, progress: onBytes });
-                if (!data) return null;
-                if (signal && !(data instanceof File)) {
-                    report("fallback");
-                    return null;
+            const controller = new AbortController();
+            const cancel = () => controller.abort();
+            let next = 0, downloaded = false;
+            async function readParts() {
+                while (next < parts.length) {
+                    const index = next++;
+                    let counted = 0;
+                    const data = await readPreparedPart(parts[index], settings, {
+                        signal: controller.signal, cachedOnly, priority,
+                        progress(count) {
+                            if (count <= counted || controller.signal.aborted) return;
+                            if (!downloaded) report("downloading");
+                            downloaded = true;
+                            progress(received + count - counted);
+                            counted = count;
+                        }
+                    });
+                    controller.signal.throwIfAborted();
+                    if (!data) return;
+                    if (signal && !(data instanceof File)) throw new Error("Cannot save prefetched map part");
+                    files[index] = data;
+                    received += data.size - counted;
                 }
-                files.push(data);
-                offset += data.size;
-                received = offset;
-                signal?.throwIfAborted();
             }
+            signal?.addEventListener("abort", cancel, { once: true });
+            const readers = [readParts()];
+            if (!cachedOnly && allowExtraRequests(settings)) readers.push(readParts());
+            try {
+                await Promise.all(readers);
+            } catch (error) {
+                cancel();
+                await Promise.allSettled(readers);
+                throw error;
+            } finally {
+                signal?.removeEventListener("abort", cancel);
+            }
+            if (files.length !== parts.length) return null;
             const result = new Blob(files);
             if (!isSerializedLibrary(await result.slice(0, 5).arrayBuffer())) throw new InvalidPreparedSector("Invalid prepared map");
+            signal?.throwIfAborted();
             report(!downloaded ? "cache" : files.every(part => part instanceof File) ? "saved" : "memory");
             return result;
         }
 
         report("downloading");
-        return await receivePrepared(file, bytes, { signal, progress }, async (body, aborted) => {
+        return await receivePrepared(file, bytes, { signal, progress, priority }, async (body, aborted) => {
             let handle: FileSystemFileHandle, writable: FileSystemWritableFileStream;
             if (isCacheWritable(settings)) {
                 try {
@@ -138,8 +164,7 @@ export function skipPreparedDownload(sector: string, settings: LoadSettings_T): 
 }
 
 export async function prefetchTown(sector: string, signal: AbortSignal, settings: LoadSettings_T): Promise<void> {
-    const connection = (navigator as any).connection;
-    if (signal.aborted || !navigator.locks || connection?.saveData || /2g$/.test(connection?.effectiveType) || !isCacheWritable(settings)) return;
+    if (signal.aborted || !navigator.locks || !allowExtraRequests(settings)) return;
     const file = cacheFileName(sector, settings);
     if (skipPreparedDownload(sector, settings)) return;
     // Keep the worker behind the same transfer until its lock is released, even on a slow link.

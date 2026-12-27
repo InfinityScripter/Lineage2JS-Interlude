@@ -12,10 +12,10 @@ export class InvalidPreparedSector extends Error {}
 class ShortRead extends InvalidPreparedSector {}
 class TemporaryResponse extends Error {}
 
-type TransferOptions_T = { signal?: AbortSignal, progress?: (received: number) => void, cachedOnly?: boolean };
+type TransferOptions_T = { signal?: AbortSignal, progress?: (received: number) => void, cachedOnly?: boolean, priority?: "low" | "high" };
 
 export async function receivePrepared<T>(
-    file: string, bytes: number, { signal, progress }: TransferOptions_T,
+    file: string, bytes: number, { signal, progress, priority = "low" }: TransferOptions_T,
     consume: (body: ReadableStream<Uint8Array>, aborted: AbortSignal) => Promise<T>,
     whole = false
 ): Promise<T> {
@@ -33,7 +33,7 @@ export async function receivePrepared<T>(
     let timeout = setTimeout(abort, PREPARED_IDLE_MS);
     try {
         const response = await fetch(`prepared/${getServedAssets().version}/${file}`, {
-            signal: controller.signal, priority: signal || !progress ? "low" : "high", redirect: "error"
+            signal: controller.signal, priority, redirect: "error"
         });
         if (response.status !== 200 || !response.body) {
             abort();
