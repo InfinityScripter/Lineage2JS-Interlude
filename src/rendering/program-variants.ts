@@ -1,4 +1,5 @@
 import { supportsFileStorage, localCacheFull, handleLocalCacheError } from "../browser";
+import { hasStreamedPack } from "../assets/asset-source";
 import type { WebGLRenderer } from "three";
 
 type Variant_T = { parameters: Record<string, unknown>, vertex: string, fragment: string, time: number };
@@ -19,6 +20,9 @@ function hashSource(source: string): string {
 }
 
 export class ProgramVariants {
+    // Streamed scenes warm their own materials. Replaying all previously visited
+    // towns here would put unrelated shaders on the path to the first frame.
+    private readonly rememberVariants = !hasStreamedPack();
     protected programs: any[];
     protected programCache: any;
     protected readonly cacheHashes = new Map<string, string>();
@@ -37,7 +41,11 @@ export class ProgramVariants {
         this.reset();
         renderer.domElement.addEventListener("webglcontextrestored", () => this.reset());
 
-        void this.load();
+        void this.load().catch(error => {
+            console.warn("Ignoring unreadable shader cache", error);
+            this.arrPending.length = 0;
+            this.store = { sources: {}, variants: {} };
+        });
     }
 
     protected reset(): void {
@@ -54,20 +62,23 @@ export class ProgramVariants {
     protected async load(): Promise<void> {
         const store: Store_T = { sources: {}, variants: {} };
 
-        if (supportsFileStorage) {
+        if (this.rememberVariants && supportsFileStorage) {
             const root = await navigator.storage.getDirectory();
             let text = "";
 
             try { text = await (await (await root.getFileHandle(FILE_NAME)).getFile()).text(); }
             catch (e) { if (e.name !== "NotFoundError") throw e; }
 
-            if (text) Object.assign(store, JSON.parse(text));
+            if (text) {
+                const saved = JSON.parse(text);
+                if (saved?.sources && saved?.variants) Object.assign(store, saved);
+            }
         }
 
         this.loadTime = Date.now();
 
         for (const [key, variant] of Object.entries(store.variants)) {
-            if (this.loadTime - variant.time <= MAX_AGE) this.arrPending.push(variant);
+            if (variant?.parameters && store.sources[variant.vertex] && store.sources[variant.fragment] && this.loadTime - variant.time <= MAX_AGE) this.arrPending.push(variant);
             else delete store.variants[key];
         }
 
@@ -113,7 +124,7 @@ export class ProgramVariants {
             const program = this.programs[this.count];
 
             this.arrLinking.push(program);
-            if (program.parameters.shaderID) continue;
+            if (!this.rememberVariants || program.parameters.shaderID) continue;
 
             const { uniforms, customVertexShaderID, customFragmentShaderID, vertexShader, fragmentShader, ...parameters } = program.parameters;
             const vertex = this.getHash(vertexShader), fragment = this.getHash(fragmentShader), cacheKey = program.cacheKey as string;

@@ -1,4 +1,5 @@
 import waitForAreaLoad, { ENTRY_FOG_PRESET } from "./world-loading";
+import { warmParts } from "../assets/warm-parts";
 import PawnHeroComponent from "../objects/components/pawn-hero-component";
 import { setLoadingProgress, loadingTexts } from "../loading-progress";
 import type NetworkManager from "./network-manager";
@@ -239,6 +240,7 @@ export class NetworkActors {
 
         if (!isEquipmentOnly) this.bodyKeys.delete(actor);
         const meshType = this.getMeshType(appearance);
+        if (deferSoundsAndEffects) void warmParts("characters", PawnMeshType_T[meshType]);
         const group = await asset.getCharGroup(PawnMeshType_T[meshType]), index = group.index;
 
         if (this.appearanceRequests.get(actor) !== request || actor.isPendingKill()) return;

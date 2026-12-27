@@ -1,4 +1,4 @@
-import { getCacheVersion, hashSettings, isCacheEnabled, isCacheWritable } from "./cache-storage";
+import { getCacheVersion, getSharedCacheMode, hashSettings, isCacheEnabled, isCacheWritable } from "./cache-storage";
 import requestWebLock from "../web-lock";
 import { refreshSoundBlobUris } from "../sound-uris";
 import { DDSConstants } from "../unreal/dds/dds-constants";
@@ -50,7 +50,7 @@ import type { USound } from "@l2js/engine/un-sound";
 import type { UStaticMesh } from "@l2js/engine/static-mesh/un-static-mesh";
 import type { USkeletalMesh } from "@l2js/engine/skeletal-mesh/un-skeletal-mesh";
 import { EPathStyle_T, type USceneManager, type UActionMoveCamera } from "@l2js/engine/un-scene-manager";
-import fetchAsset, { getAssetSourceId } from "../asset-source";
+import fetchAsset, { getAssetSourceId, hasStreamedPack } from "../asset-source";
 import { isFirefox } from "../../browser";
 import { allCharacterCreationRacesEnabled, enableCloaks } from "../../build-settings";
 
@@ -547,6 +547,7 @@ export class DecodeEngine {
     protected readonly cacheStoredAssets = new Map<string, StoredAssets_T>();
     protected cacheSoundPaths = new Map<string, SoundPath_T>();
     protected cacheCharacterBundles = new Map<number, CachedBundle_T>();
+    private checkedEntryAppearance = false;
     protected cacheCharacterPawnEffects = new Map<string, Promise<DecodeLibrary>>();
     protected cacheCharacterHairPieces = new Map<number, CharacterHairPieces_T>();
     protected cacheCharacterHairTables = new Map<string, Record<string, any>[]>();
@@ -715,11 +716,14 @@ export class DecodeEngine {
         console.log(`[decode] decoding sector '${sectorName}'`);
 
         const start = performance.now();
-        const result = await this.decodeSectorCore(sectorName, settings, true, onCache);
+        const cached = !(settings as any).isSkyLevel ? await DecodeCache.loadCachedLibrary(sectorName, settings) : null;
+        onCache?.(!!cached);
+        const library = cached ?? await this.decodeFreshSector(sectorName, settings);
+        refreshSoundBlobUris(library);
 
-        console.log(`[decode] sector '${sectorName}' decoded in ${(performance.now() - start).toFixed(0)}ms${result.fromCache ? " (from cache)" : ""}`);
+        console.log(`[decode] sector '${sectorName}' decoded in ${(performance.now() - start).toFixed(0)}ms${cached ? " (from cache)" : ""}`);
 
-        return result;
+        return { library, fromCache: !!cached };
     }
 
     public async decodeSectorBinary(sectorName: string, settings: LoadSettings_T): Promise<BinarySector_T> {
@@ -736,19 +740,24 @@ export class DecodeEngine {
         return result;
     }
 
-    public async decodeSectorTransfer(sectorName: string, settings: LoadSettings_T, onCache?: (fromCache: boolean) => void): Promise<DecodeLibrary> {
+    public async decodeSectorTransfer(sectorName: string, settings: LoadSettings_T, onCache?: (fromCache: boolean) => void, skipPrepared = false): Promise<DecodeLibrary> {
         this.setLoadSettings(settings);
         await this.sweepCache(settings);
-        const cached = !(settings as any).isSkyLevel ? await DecodeCache.openCachedLibrary(sectorName, settings, (value, name, uuid) => this.prepareCachedPackageAsset(value, name, uuid)) : null;
-        if (cached && onCache) onCache(true);
-
-        if (cached)
-            for (const sound of cached.library.soundBlobCache.values())
-                if (!sound.assetName || !this.sentSoundIds.has(sound.assetName.toLowerCase()))
-                    sound.data = (sound.data as any).isLibraryChunk === true ? await getLibraryChunkBlob(cached, sound.data, sound.mimeType) : new Blob([sound.data], { type: sound.mimeType });
-
-        const library = cached ? await this.hydrateSectorTransfer(cached) : (await this.decodeSectorCore(sectorName, settings, false, onCache)).library;
-        const { transfer, fresh } = this.prepareTransfer(library);
+        const cached = !(settings as any).isSkyLevel ? await DecodeCache.openCachedLibrary(sectorName, settings, (value, name, uuid) => this.prepareCachedPackageAsset(value, name, uuid), skipPrepared) : null;
+        let prepared: ReturnType<DecodeEngine["prepareTransfer"]>;
+        if (cached) {
+            try {
+                for (const sound of cached.library.soundBlobCache.values())
+                    if (!sound.assetName || !this.sentSoundIds.has(sound.assetName.toLowerCase()))
+                        sound.data = (sound.data as any).isLibraryChunk === true ? await getLibraryChunkBlob(cached, sound.data, sound.mimeType) : new Blob([sound.data], { type: sound.mimeType });
+                prepared = this.prepareTransfer(await this.hydrateSectorTransfer(cached));
+            } catch (error) {
+                DecodeCache.reportSectorFile(sectorName, settings, cached.file, "fallback");
+                console.warn(`[decode] failed to read '${sectorName}', using the original files:`, error);
+            }
+        }
+        onCache?.(!!prepared);
+        const { transfer, fresh } = prepared ?? this.prepareTransfer(await this.decodeFreshSector(sectorName, settings));
 
         // The worker serializes its own copy. The engine can still reuse the source buffers.
         for (const [sent, id] of fresh) sent.add(id);
@@ -818,21 +827,7 @@ export class DecodeEngine {
         }
     }
 
-    protected async decodeSectorCore(sectorName: string, settings: LoadSettings_T, withSoundUris: boolean = true, onCache?: (fromCache: boolean) => void): Promise<{ library: any, fromCache: boolean }> {
-        const convertToRGBA = (settings as any).rgbaTextures !== false; // false = client uploads DDS as-is (s3tc)
-
-        // Sky-level material UUIDs are session-random.
-        const cacheable = !(settings as any).isSkyLevel;
-
-        const cached = cacheable ? await DecodeCache.loadCachedLibrary(sectorName, settings) : null;
-        if (onCache) onCache(!!cached);
-
-        if (cached) {
-            if (withSoundUris) refreshSoundBlobUris(cached);
-
-            return { library: cached, fromCache: true };
-        }
-
+    protected async decodeFreshSector(sectorName: string, settings: LoadSettings_T): Promise<DecodeLibrary> {
         const pkg = await this.usingDecodePackage(this.assetLoader.getPackage(sectorName, "Level"));
         const packageCache = await this.openPackageCache(pkg, settings);
         const library = buildDecodeLibrary(pkg, sectorName, settings, packageCache);
@@ -843,14 +838,10 @@ export class DecodeEngine {
 
         prepareLibraryForTransfer(library, this.collectPackageBuffers(), SCRIPT_KEYS.map(key => library[key]));
 
-        if (convertToRGBA) convertDDSMaterialsToRGBA(library);
+        if (settings.rgbaTextures !== false) convertDDSMaterialsToRGBA(library);
         this.freeSector(sectorName);
-        if (cacheable) await DecodeCache.storeCachedLibraryDurable(sectorName, settings, await packageCache.externalize(library));
-
-        // Main-thread decode owns these blob URLs.
-        if (withSoundUris) refreshSoundBlobUris(library);
-
-        return { library, fromCache: false };
+        if (!(settings as any).isSkyLevel) await DecodeCache.storeCachedLibraryDurable(sectorName, settings, await packageCache.externalize(library));
+        return library;
     }
 
     protected async decodeSectorBinaryCore(sectorName: string, settings: LoadSettings_T): Promise<BinarySector_T> {
@@ -1064,7 +1055,7 @@ export class DecodeEngine {
         const lowerName = objectName.toLowerCase();
         const pkg = this.assetLoader.getPackage(packageName, "Script");
 
-        if (!allCharacterCreationRacesEnabled && packageName.toLowerCase() === "lineagewarrior") {
+        if ((!allCharacterCreationRacesEnabled || hasStreamedPack()) && packageName.toLowerCase() === "lineagewarrior") {
             const rows = await this.decodeCharGrp();
             const row = rows.find(row => row.face_mesh.length && splitObjectPath(row.face_mesh[0])[1].replace(/_m\d+_f$/, "").toLowerCase() === lowerName);
 
@@ -2864,7 +2855,21 @@ export class DecodeEngine {
                 if (seekable) cached = { library: seekable.library as DecodeLibrary, seekable };
             }
 
-            if (!cached && !includeSoundsAndEffects) return this.decodeCharacterFromSource(settings, charIndex, meshPaths, texturePaths, includeAnimations, equipment, hairVariant);
+            if (!cached && !includeSoundsAndEffects) {
+                const decode = () => this.decodeCharacterFromSource(settings, charIndex, meshPaths, texturePaths, includeAnimations, equipment, hairVariant);
+                if (!includeAnimations || this.checkedEntryAppearance || !hasStreamedPack() || !isCacheEnabled(settings) || getSharedCacheMode(settings))
+                    return decode();
+
+                // One local slot for the first complete appearance. Never build a catalog
+                // of every outfit seen in a crowded area, or persist account identifiers.
+                this.checkedEntryAppearance = true;
+                const key = JSON.stringify([charIndex, meshPaths, texturePaths, hairVariant, equipment]);
+                const saved = await DecodeCache.loadCachedLibrary("entry_appearance", settings);
+                if (saved?.key === key && saved.library?.pawnActors?.length) return saved.library;
+                const library = await decode();
+                await DecodeCache.storeCachedLibraryDurable("entry_appearance", settings, { key, library: { ...library } });
+                return library;
+            }
 
             if (!cached || findMissingCharacterPart(cached.library, meshPaths, texturePaths)) {
                 const library = await this.buildCharacterBundle(settings, charIndex);

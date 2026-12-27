@@ -485,6 +485,7 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
     public onWrite: (kind: string, arg1: string, arg2: string, arg3: string, arg4: string, arg5: string) => void = null;
     public onLink: (path: string) => void = null;
     public onFile: (path: string) => void = null;
+    protected bindBoardButton?(button: HTMLElement, label: string, action: string): void;
     private servicePage: HTMLElement = null;
     public onHide: () => void = null;
     public onConfirm: (text: string, onOk: () => void) => void = null;
@@ -646,7 +647,7 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
                 this.servicePage.remove();
                 this.servicePage = null;
                 this.build(tokens);
-            }, () => this.onHide?.()) : null;
+            }, () => this.onHide?.(), this.bindBoardButton?.bind(this)) : null;
         if (!this.servicePage) {
             await this.loadControlTextures(tokens);
             if (serial !== this.loadSerial) return;
@@ -758,7 +759,8 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
                     const action = attrs.ACTION || "";
                     const holder = addHolder(addRow(), width, height);
 
-                    this.layer.button(holder, 0, 0, width, height, this.layer.hasTexture(fore) ? fore : null, this.layer.hasTexture(back) ? back : null, null, label, () => this.dispatch(action));
+                    const button = this.layer.button(holder, 0, 0, width, height, this.layer.hasTexture(fore) ? fore : null, this.layer.hasTexture(back) ? back : null, null, label, () => this.dispatch(action));
+                    this.bindBoardButton?.(button, label, action);
                     break;
                 }
                 case "EDIT": { // EDIT 0x10040bfd: defaults 50x15, element height HEIGHT+6, TYPE "password" masks.

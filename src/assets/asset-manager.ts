@@ -24,7 +24,7 @@ import decodeEnv from "./decoders/env-decoder";
 import DecodeWorkerClient, { setETC2Textures } from "./decode-worker/decode-worker-client";
 import { ETC2_PUNCH_FORMAT } from "./dds/etc-transcode";
 import type { ClientConfig_T, GameStrings_T, WorldGuide_T, MatineeScene_T, PlayerSkillInfo_T, UITexture_T } from "./decode-worker/decode-protocol";
-import { hasCachedLibrary } from "./decode-worker/decode-cache";
+import { hasCachedLibrary, prefetchTown } from "./decode-worker/decode-cache";
 import { findCacheFile } from "./decode-worker/cache-storage";
 import { refreshSoundBlobUris, revokeSoundUri } from "./sound-uris";
 import { AnimationClip, MathUtils, Matrix4, Vector3 } from "three";
@@ -70,6 +70,7 @@ const npcSpawnOffset = new Vector3(-600, -600, 0);
 const FAILED_SECTOR_RETRY_MS = 30_000;
 const RETIRED_SECTOR_DISPOSE_MS = 30_000;
 const SECTOR_RETIRE_DELAY_MS = 1000; // prefetch reach follows frame time, uneven frames flicker the sector ahead
+const TOUCH_ENTRY_GRACE_MS = 1000; // keep the single mobile decoder free for an immediate move or teleport
 const SECTOR_WORLD_SIZE = 256 * 128;
 const SECTOR_PREFETCH_LOOKAHEAD_MS = 1500;
 const SECTOR_PREFETCH_MAX_DISTANCE = SECTOR_WORLD_SIZE;
@@ -312,12 +313,15 @@ export class AssetManager implements IEngineComponent<GameManager> {
     protected readonly pendingBuildSteps: BuildSteps_T[] = [];
     protected readonly cacheCharacterSoundsAndEffects = new Map<string, CachedLibrary_T>();
     protected readonly cacheCharacterLibraries = new Map<string, CachedLibrary_T>();
+    private previewSource: { key: string, library: DecodeLibrary, effects?: DecodeLibrary } = null;
+    private previewRequest = 0;
     protected readonly cacheNpcs = new Map<string | number, Promise<INpcDefinition>>();
     protected readonly cacheScriptLocalizations = new Map<string, Promise<LocalizationProperty_T[]>>();
     protected readonly decodeWorkerPoolSize: number;
     protected readonly maxConcurrentDecodes: number;
     protected readonly lastCameraPosition = new Vector3();
     protected lastCameraSampleTime = 0;
+    protected expandViewAt = 0;
 
     protected gameManager: GameManager;
     public setParent(parent: GameManager): this { this.gameManager = parent; return this; }
@@ -339,6 +343,10 @@ export class AssetManager implements IEngineComponent<GameManager> {
 
     public hasSector(sectorIdx: string): boolean {
         return this.levelSectors.has(sectorIdx.toLowerCase());
+    }
+
+    public prefetchTown(sector: string, signal: AbortSignal): Promise<void> {
+        return prefetchTown(sector, signal, this.loadSettings);
     }
 
     public isAreaLoaded(renderManager: RenderManager, position: THREE.Vector3): boolean {
@@ -880,7 +888,9 @@ export class AssetManager implements IEngineComponent<GameManager> {
 
     protected async loadCharacterSoundsAndEffects(library: DecodeLibrary, charIndex: number, armor: ICharacterArmorSelection, equipment: ICharacterEquipment, actor?: BaseActor) {
         const key = JSON.stringify([charIndex, armor.chest, equipment?.leftHand || 0, armor.boots, this.loadSettings.rgbaTextures !== false]);
-        const assets = await loadCachedLibrary(this.cacheCharacterSoundsAndEffects, key, () => this.decodeWorker.decodeCharacterSoundsAndEffects(this.loadSettings, charIndex, armor, equipment));
+        const preview = this.previewSource?.library === library.sourceLibrary ? this.previewSource : null;
+        const assets = preview?.effects ?? await loadCachedLibrary(this.cacheCharacterSoundsAndEffects, key, () => this.decodeWorker.decodeCharacterSoundsAndEffects(this.loadSettings, charIndex, armor, equipment));
+        if (preview) preview.effects = assets;
 
         if (actor) {
             if (actor.isPendingKill() || this.pawnLibraries.get(actor) !== library) return;
@@ -911,8 +921,17 @@ export class AssetManager implements IEngineComponent<GameManager> {
 
         // On a cache miss the full bundle includes every outfit of this body type.
         const fullBundle = includeSoundsAndEffects && !isTouchMode() && !hasStreamedPack();
-        const library = copyPawnLibrary(await loadCachedLibrary(this.cacheCharacterLibraries, key, () => this.decodeWorker.decodeCharacter(this.loadSettings, charIndex, faceVariant, hairVariant, hairColour, armor, equipment, fullBundle)));
+        // The lobby releases its pawn before the sector is ready. Keep one source
+        // through that gap, and always make a separate mutable copy for the player.
+        const request = ++this.previewRequest;
+        const preview = this.previewSource;
+        const source = preview?.key === key ? preview.library :
+            await loadCachedLibrary(this.cacheCharacterLibraries, key, () => this.decodeWorker.decodeCharacter(this.loadSettings, charIndex, faceVariant, hairVariant, hairColour, armor, equipment, fullBundle));
+        const library = copyPawnLibrary(source);
+        if (!includeSoundsAndEffects && request === this.previewRequest && hasStreamedPack() && preview?.library !== source)
+            this.previewSource = { key, library: source };
         if (includeSoundsAndEffects && !library.pawnSounds) await this.loadCharacterSoundsAndEffects(library, charIndex, armor, equipment);
+        if (includeSoundsAndEffects && request === this.previewRequest) this.previewSource = null;
         return library;
     }
 
@@ -1394,6 +1413,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
 
         this.destroyExpiredSectors(renderManager, true);
         this.lastCameraSampleTime = 0;
+        this.expandViewAt = 0;
     }
 
     public unloadAlwaysLoaded(renderManager: RenderManager, sectorName: string, sector: SectorObject) {
@@ -1784,13 +1804,16 @@ export class AssetManager implements IEngineComponent<GameManager> {
             for (const map of this.l2SeamlessMaps)
                 if (map !== originIdx && this.hasSector(map) && !loadedSectorIds.has(map)) sectorsToLoad.push(map);
 
-            const loadDistance = isWorldLoading && !teleportPosition ? this.getRenderDistance(renderManager, ENTRY_FOG_PRESET) : renderDistance;
+            if (isWorldLoading || teleportPosition) this.expandViewAt = now + (isTouchMode() ? TOUCH_ENTRY_GRACE_MS : 0);
+            const loadDistance = isWorldLoading || teleportPosition || now < this.expandViewAt ? this.getRenderDistance(renderManager, ENTRY_FOG_PRESET) : renderDistance;
             const ring = Math.ceil(loadDistance / SECTOR_WORLD_SIZE);
             const [psx, psy] = renderManager.getSectorId(tmpPrefetchPosition);
+            // The departure level stays visible through the fade. Only the destination needs new sectors.
+            const cx = teleportPosition ? psx : sx, cy = teleportPosition ? psy : sy;
             const neighbours: { idx: string, dist: number, prefetchDist: number }[] = [];
 
-            for (let x = Math.min(sx, psx) - ring, xmax = Math.max(sx, psx) + ring; x <= xmax; x++) {
-                for (let y = Math.min(sy, psy) - ring, ymax = Math.max(sy, psy) + ring; y <= ymax; y++) {
+            for (let x = Math.min(cx, psx) - ring, xmax = Math.max(cx, psx) + ring; x <= xmax; x++) {
+                for (let y = Math.min(cy, psy) - ring, ymax = Math.max(cy, psy) + ring; y <= ymax; y++) {
                     const levelIdx = `${x}_${y}`;
 
                     if (levelIdx === originIdx || !this.hasSector(levelIdx))
@@ -1801,7 +1824,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
                     const dist = sectorDistance(cameraPosition, x, y);
                     const prefetchDist = sectorDistance(tmpPrefetchPosition, x, y);
 
-                    if (dist <= loadDistance || prefetchDist <= loadDistance)
+                    if ((!teleportPosition && dist <= loadDistance) || prefetchDist <= loadDistance)
                         neighbours.push({ idx: levelIdx, dist, prefetchDist });
                 }
             }

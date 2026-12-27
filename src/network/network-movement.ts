@@ -1,5 +1,6 @@
 import waitForAreaLoad from "./world-loading";
 import type NetworkManager from "./network-manager";
+import { TownPrefetch } from "../assets/town-prefetch";
 import type PawnMovementComponent from "../physics/components/pawn-movement-component";
 import type NProjectileComponent from "../physics/components/projectile-component";
 import { Vector3 } from "three";
@@ -59,7 +60,11 @@ export class NetworkMovement {
     protected teleportLoading = false;
     public retryDestination: (() => void) = null;
 
-    public constructor(protected readonly network: NetworkManager) {}
+    public readonly townPrefetch: TownPrefetch;
+
+    public constructor(protected readonly network: NetworkManager) {
+        this.townPrefetch = new TownPrefetch(network);
+    }
 
     public tick(currentTime: number): void {
         if (this.network.actors.missingSector) return;
@@ -311,6 +316,8 @@ export class NetworkMovement {
 
         if (object.kind === "user") {
             this.network.actors.teleportGeneration++;
+            const render = this.network.getParent().getComponent("render");
+            void this.townPrefetch.request(...render.getSectorId(object.position), true);
             this.retryDestination?.();
             this.network.ui.setHunting(false); // the server stops auto hunting on a teleport
             this.network.actors.clearKnownObjects();
@@ -362,6 +369,7 @@ export class NetworkMovement {
     }
 
     public cancelTeleport(): void {
+        this.townPrefetch.cancel();
         this.retryDestination?.();
         this.teleportLoading = false;
         if (!this.teleportPending) return;

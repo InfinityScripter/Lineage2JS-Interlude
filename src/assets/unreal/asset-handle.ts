@@ -355,9 +355,11 @@ export function setPartReadHandler(handler: typeof onPartRead) { onPartRead = ha
 class PartsReader implements FileSystemSyncAccessHandle_T {
     protected readonly file: SharedFile;
     public readonly windowSize: number;
+    public readonly streamAnimation: boolean;
 
     public constructor(file: SharedFile) {
         this.file = file;
+        this.streamAnimation = !!getServedAssets().parts && /\.ukx$/i.test(file.name);
         // These maps and UI textures are read sequentially. Audio and character files have sparse reads.
         this.windowSize = /^(?:l2ui(?:_ch3)?\.utx|l2zonename\.utx|\d+_\d+\.unr)$/i.test(file.name) ? 524288 : 262144;
     }
@@ -473,7 +475,12 @@ class FileAssetSource {
 
             // Leave both windows intact until the whole replacement has been read.
             if (!buffer || offset + length > nextOffset + buffer.byteLength) {
-                const size = Math.min(this.size - nextOffset, Math.max(this.windowSize, offset - nextOffset + length));
+                // Animation frames often straddle a boundary by just a byte or two.
+                // Finish that window in one request. Sparse audio and textures stay exact.
+                const required = offset - nextOffset + length;
+                const extend = this.file instanceof PartsReader && this.file.streamAnimation &&
+                    nextOffset >= this.offset && nextOffset < this.offset + this.buffer.byteLength && required > this.windowSize;
+                const size = Math.min(this.size - nextOffset, extend ? Math.ceil(required / this.windowSize) * this.windowSize : Math.max(this.windowSize, required));
                 buffer = this.file instanceof File ? this.reader.readAsArrayBuffer(this.file.slice(nextOffset, nextOffset + size)) : new ArrayBuffer(size);
                 const bytes = new Uint8Array(buffer);
                 let reused = 0;

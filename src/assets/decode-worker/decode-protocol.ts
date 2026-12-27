@@ -28,6 +28,7 @@ export type DecodeMessage_T = {
     requestId: number;
     sectorName: string;
     settings: LoadSettings_T;
+    skipPrepared?: boolean;
     flushAssets?: boolean;
 };
 
@@ -219,8 +220,17 @@ export type BigHeadScalesDecodedMessage_T = { type: "bigHeadScalesDecoded"; requ
 export type L2TextDecodedMessage_T = { type: "l2TextDecoded"; requestId: number; text: string; };
 export type MemoryStatsDecodedMessage_T = { type: "memoryStatsDecoded"; requestId: number; stats: WorkerMemoryStats_T; };
 
+export type SectorProgress_T = {
+    sector: string;
+    state: "downloading" | "saved" | "memory" | "cache" | "fallback" | "cancelled";
+    loaded: number;
+    total: number;
+};
+export type RejectedSector_T = { file: string, version: string };
+
 export type WorkerToMainMessage_T =
     | { type: "readPart"; address: string }
+    | { type: "sectorProgress"; progress: SectorProgress_T; rejected?: RejectedSector_T }
     | SectorPackagesReadyMessage_T
     | LoadingProgressMessage_T
     | SectorPackagesListedMessage_T

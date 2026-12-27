@@ -1,6 +1,12 @@
 import NCHtmlViewer from "./nc-html-viewer";
 import SystemMessage_T from "./system-message";
 
+const towns = new Map<string, [number, number]>([
+    ["Giran", [22, 22]], ["Aden", [24, 18]], ["Goddard", [24, 16]], ["Rune", [21, 16]],
+    ["Dion", [20, 22]], ["Oren", [22, 19]], ["Gludio", [19, 21]], ["Schuttgart", [22, 13]],
+    ["Heine", [23, 24]], ["Gludin", [17, 22]], ["Hunters", [23, 20]]
+]);
+
 const boardTimerPeriod = 10000 * Math.fround(0.001);
 
 const arrBoardTokens = ["ROOT_BID", "THREAD_ORDER", "BID", "STEP", "PARENT_BID", "CHAR_ID", "CHAR_NAME", "ACCOUNT_ID", "ACCOUNT_NAME", "WORLD_ID", "WRITER", "TITLE", "CONTENT", "POST_DATE", "MODIFY_DATE", "READ_COUNT", "STATUS", "IP", "COMMENT", "THREAD"];
@@ -32,6 +38,33 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
             this.boardTimerElapsed = Math.fround(elapsed - period);
             this.boardPending = false;
         }
+    }
+
+    protected bindBoardButton(button: HTMLElement, label: string, action: string) {
+        const town = towns.get(label);
+        if (!town || action !== "bypass _bbsteleport;" + label) return;
+
+        const serial = this.loadSerial;
+        let timer: number;
+        const start = () => {
+            window.clearTimeout(timer);
+            if (this.boardPending || serial !== this.loadSerial || !button.isConnected || this.element.parentElement.hidden) return;
+            void this.layer.getManager().getTownPrefetch().request(...town);
+        };
+        const leave = () => {
+            window.clearTimeout(timer);
+            if (!this.boardPending && serial === this.loadSerial) this.layer.getManager().getTownPrefetch().leave(...town);
+        };
+
+        button.addEventListener("pointerenter", event => {
+            if (event.pointerType !== "touch") timer = window.setTimeout(start, 180);
+        });
+        button.addEventListener("pointerdown", event => { if (event.button === 0) start(); });
+        button.addEventListener("focus", start);
+        button.addEventListener("touchstart", start, { passive: true });
+        button.addEventListener("pointerleave", event => { if (event.pointerType !== "touch") leave(); });
+        for (const event of ["pointercancel", "blur", "touchmove", "touchcancel"])
+            button.addEventListener(event, leave, { passive: true });
     }
 
     public resetBoardFragments() { this.arrBoardCounts.fill(0); }

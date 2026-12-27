@@ -58,7 +58,8 @@ function npcRows(body: HtmlToken_T["attrs"], tokens: HtmlToken_T[]): ServiceRow[
 }
 
 export function createTouchService(parent: HTMLElement, tokens: HtmlToken_T[], dispatch: (action: string) => void,
-    classic: () => Promise<void>, close: () => void): HTMLElement | null {
+    classic: () => Promise<void>, close: () => void,
+    bindBoardButton?: (button: HTMLElement, label: string, action: string) => void): HTMLElement | null {
     const body = tokens.find(token => token.tag === "BODY" && token.isOpen)?.attrs;
     if (!body) return null;
     const board = parent.dataset.window === "community";
@@ -98,6 +99,7 @@ export function createTouchService(parent: HTMLElement, tokens: HtmlToken_T[], d
                 dispatch(action);
                 if (!board && action.startsWith("bypass _bbs")) close();
             });
+            if (gate && !body.SERVICE) bindBoardButton?.(control, label, action);
             if (pressed !== undefined) control.setAttribute("aria-pressed", String(pressed));
         }
         (view === "heading" ? header : list).appendChild(row);

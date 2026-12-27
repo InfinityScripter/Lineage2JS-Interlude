@@ -452,7 +452,9 @@ export class NetworkSession {
         render.player.teleportTo(setVector(new Vector3(), selected), true);
         this.network.getParent().getComponent("input").resetFollowCamera();
 
-        void warmParts(render.getSectorId(render.player.position).join("_"));
+        const sector = render.getSectorId(render.player.position);
+        void warmParts(sector.join("_"));
+        void this.network.movement.townPrefetch.request(...sector, true);
         void this.waitForWorld(this.network.actors.enterWorld(entry));
     }
 

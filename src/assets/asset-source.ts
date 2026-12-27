@@ -10,6 +10,7 @@ export type ServedAssets_T = {
     fallbacks?: string[];
     readParts?: boolean;
     parts?: { modified: number; sizes: Record<string, number> };
+    prepared?: Record<string, number>;
 };
 
 type AssetEntry_T = { path: string; file?: File; read(): Promise<Blob | Uint8Array>; open?(): Promise<CabinetFileReader>; };
@@ -123,6 +124,12 @@ export function setServedAssets(assets: ServedAssets_T) {
 
     servedAssets = { files: Object.assign(Object.create(null), assets.files), version: assets.version, fallbacks: fallbacks.slice(), readParts: assets.readParts === true };
     if (parts) servedAssets.parts = { modified: parts.modified, sizes: Object.assign(Object.create(null), parts.sizes) };
+    if (parts && assets.prepared && /^[a-z0-9]+-[a-z0-9]+$/.test(assets.version)) {
+        servedAssets.prepared = Object.create(null);
+        for (const [file, bytes] of Object.entries(assets.prepared))
+            if (/^\d{2}_\d{2}\.v\d+\.[0-9a-f]{8}\.bin$/.test(file) && Number.isSafeInteger(bytes) && bytes >= 13 && bytes <= 512 * 1024 * 1024)
+                servedAssets.prepared[file] = bytes;
+    }
     servedFallbacks = new Set(fallbacks);
 }
 export function isServedAsset(path: string) { return !!getServedPath(path.replace(/^\/?assets\//, "").toLowerCase()); }

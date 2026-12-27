@@ -17,19 +17,24 @@ let running = 0, isCached: Promise<boolean> = null;
  * The decode worker reads a hosted pack one part at a time, so on a real network every part waits for the previous one.
  * Fetch the parts recorded by check/record-parts.py into the browser cache ahead of the worker, several at once.
  */
-export async function warmParts(name: string): Promise<void> {
+export async function warmParts(name: string, character?: string): Promise<void> {
     const { parts } = getServedAssets();
 
     if (!readsParts() || !parts) return;
     if (isWebKit && name !== "start") return; // it keeps about 60 MB, so a whole sector is dropped before the worker reads it
 
-    const area = /^\d+_\d+$/.test(name) ? ++sector : 0;
+    const connection = (navigator as any).connection;
+    if (character && (connection?.saveData || /2g$/.test(connection?.effectiveType))) return;
+    const area = character || /^\d+_\d+$/.test(name) ? ++sector : 0;
     if (area) nextParts = null;
     try {
         const response = await fetch(`/parts/${name}.json`);
         if (!response.ok) return; // no list for this place, the worker reads by itself
         const files: AssetPart_T[] = [];
-        for (const [path, ...bounds] of await response.json() as PartList_T) {
+        const plans = await response.json();
+        const list = character ? plans?.[character] : plans;
+        if (!Array.isArray(list)) return;
+        for (const [path, ...bounds] of list as PartList_T) {
             const size = parts.sizes[path.toLowerCase()];
             if (!size) continue;
             const file = new SharedFile(`assets/${path.split("/").map(encodeURIComponent).join("/")}`, parts.modified, size);

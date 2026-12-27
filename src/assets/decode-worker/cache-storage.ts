@@ -5,7 +5,6 @@ import { supportsFileStorage, localCacheFull, handleLocalCacheError, stopLocalCa
 import { DECODE_CACHE_VERSION } from "../decode-version";
 import requestWebLock from "../web-lock";
 import { startLoadingStep } from "../../loading-profile";
-import { isFirefox } from "../../browser";
 import { SharedDirectory, type SharedCacheMode_T } from "./shared-cache";
 
 let cacheReady: Promise<void>;
@@ -142,7 +141,7 @@ async function writePieces(writable: FileSystemWritableFileStream, bytes: Uint8A
         return;
     }
 
-    if (bytes instanceof Blob && isFirefox) {
+    if (bytes instanceof Blob) {
         for (let offset = 0; offset < bytes.size; offset += 4 * 1024 * 1024)
             await writable.write(await bytes.slice(offset, offset + 4 * 1024 * 1024).arrayBuffer());
         return;

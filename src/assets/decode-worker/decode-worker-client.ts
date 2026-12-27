@@ -8,7 +8,7 @@ import type DecodeEngine from "./decode-engine";
 import type { AssetList_T } from "../asset-manager";
 import type { EffectTemplateOptions_T } from "./decode-protocol";
 import { deserializeLibraryAsync } from "./library-serializer";
-import { hasCachedLibrary } from "./decode-cache";
+import { hasCachedLibrary, hasPreparedSector, reportSectorProgress, skipPreparedDownload } from "./decode-cache";
 import { isCacheEnabled } from "./cache-storage";
 import { refreshSoundBlobUris } from "../sound-uris";
 import getNpcBundleName, { NPC_BUNDLE_SCRIPTS } from "./npc-bundle";
@@ -500,8 +500,11 @@ export class DecodeWorkerClient {
             return Object.setPrototypeOf(library, DecodeLibrary.prototype) as DecodeLibrary;
         }
 
-        if (isWorldLoading && (this.loadingWorker || !await hasCachedLibrary(sectorName, settings)))
-            return this.decodeLoadingSector(sectorName, settings, isStreaming);
+        if (isWorldLoading) {
+            const releaseAfterLoad = isTouchMode() && hasPreparedSector(sectorName, settings);
+            if (this.loadingWorker || releaseAfterLoad || !await hasCachedLibrary(sectorName, settings))
+                return this.decodeLoadingSector(sectorName, settings, isStreaming);
+        }
 
         return this.queueSector({ type: "decode", sectorName, settings }, !isWorldLoading, isStreaming);
     }
@@ -1101,6 +1104,7 @@ export class DecodeWorkerClient {
 
             try {
                 flushForgottenTextures();
+                if (message.type === "decode") message.skipPrepared = skipPreparedDownload(message.sectorName, message.settings);
                 this.slots[workerIndex].worker.postMessage({ ...message, requestId });
             } catch (error) {
                 this.settlePending(requestId);
@@ -1127,6 +1131,9 @@ export class DecodeWorkerClient {
         switch (msg.type) {
             case "readPart":
                 warmAfterRead(msg.address);
+                break;
+            case "sectorProgress":
+                reportSectorProgress(msg.progress, msg.rejected);
                 break;
             case "loadingProgress": {
                 const request = this.pending.get(msg.profile.requestId);

@@ -1,9 +1,12 @@
-import { WebGLRenderer, LinearFilter, NearestFilter, LinearMipmapLinearFilter, NearestMipmapNearestFilter } from "three";
+import { WebGLRenderer, LinearFilter, NearestFilter, LinearMipmapLinearFilter, NearestMipmapNearestFilter, RGBA_S3TC_DXT1_Format, RGBA_S3TC_DXT3_Format, RGBA_S3TC_DXT5_Format, RGB_ETC2_Format, RGBA_ETC2_EAC_Format } from "three";
 
 const cacheTextureFilters = new WeakMap<THREE.Texture, [THREE.MinificationTextureFilter, THREE.MagnificationTextureFilter]>();
 const cacheTextureReferences = new Set<WeakRef<THREE.Texture>>();
 const textureFinalizer = new FinalizationRegistry<WeakRef<THREE.Texture>>(texture => cacheTextureReferences.delete(texture));
 const cacheTextureLOD = new WeakMap<THREE.Texture, [number, number]>();
+const previews = new Map<THREE.Texture, number>();
+const previewFormats = new Set<number>([RGBA_S3TC_DXT1_Format, RGBA_S3TC_DXT3_Format, RGBA_S3TC_DXT5_Format, RGB_ETC2_Format, RGBA_ETC2_EAC_Format]);
+const MAX_PIXELS_PER_FRAME = 1024 * 1024;
 let textureRenderer: WebGLRenderer = null;
 let textureDetail = 0;
 let useTrilinear = true;
@@ -60,6 +63,7 @@ export function copyTextureFiltering(source: THREE.Texture, target: THREE.Textur
 export function setTextureDetail(renderer: WebGLRenderer, detail: number): void {
     if (textureRenderer === renderer && textureDetail === detail) return;
 
+    if (textureRenderer !== renderer) clearTexturePreviews();
     textureRenderer = renderer;
     textureDetail = detail;
     for (const reference of cacheTextureReferences) {
@@ -69,9 +73,78 @@ export function setTextureDetail(renderer: WebGLRenderer, detail: number): void 
     }
 }
 
+function forgetPreview(texture: THREE.Texture) {
+    if (previews.delete(texture)) texture.removeEventListener("dispose", discardPreview);
+}
+
+function discardPreview(event: { target: THREE.Texture }) { forgetPreview(event.target); }
+
+export function clearTexturePreviews() {
+    for (const texture of previews.keys()) forgetPreview(texture);
+}
+
+function pixels(texture: THREE.Texture): number {
+    const { width, height, depth = 1 } = (texture as THREE.CompressedArrayTexture).image;
+    return width * height * depth;
+}
+
+export function initSectorTexture(renderer: WebGLRenderer, texture: THREE.Texture, material: THREE.Material): void {
+    const surface = material as THREE.ShaderMaterial & { isStaticMeshMaterial?: boolean, isTerrainMaterial?: boolean, isUpdatable?: boolean };
+    const bounds = cacheTextureLOD.get(texture);
+    if (renderer !== textureRenderer || !bounds || (!surface.isStaticMeshMaterial && !surface.isTerrainMaterial) ||
+        surface.transparent || surface.alphaTest || surface.isUpdatable || surface.defines?.USE_ALPHATEST !== undefined ||
+        !(texture as THREE.CompressedTexture).isCompressedTexture || (texture as THREE.CubeTexture).isCubeTexture || (texture as any).isUpdatable ||
+        texture.colorSpace || !previewFormats.has(texture.format) || !texture.source.dataReady || renderer.properties.has(texture.source) ||
+        pixels(texture) > MAX_PIXELS_PER_FRAME) return renderer.initTexture(texture);
+
+    const { width, height } = (texture as THREE.CompressedTexture).image;
+    const level = Math.min(bounds[1], texture.mipmaps.length - 1, Math.floor(Math.log2(Math.max(width, height) / 128)));
+    if (level <= Math.max(bounds[0], textureDetail)) return renderer.initTexture(texture);
+
+    previews.set(texture, level);
+    texture.addEventListener("dispose", discardPreview);
+    texture.source.dataReady = false;
+    try {
+        return renderer.initTexture(texture);
+    } catch (error) {
+        forgetPreview(texture);
+        console.warn("Could not upload texture preview, loading full texture", error);
+    } finally {
+        texture.source.dataReady = true;
+    }
+    texture.needsUpdate = true;
+    renderer.initTexture(texture);
+}
+
+export function refineSectorTextures(renderer: WebGLRenderer, budget: number): void {
+    if (!previews.size || renderer !== textureRenderer) return;
+    const deadline = performance.now() + Math.min(budget, 1);
+    let remaining = MAX_PIXELS_PER_FRAME;
+    for (const texture of previews.keys()) {
+        remaining -= pixels(texture);
+        if (remaining < 0) break;
+        forgetPreview(texture);
+        texture.needsUpdate = true;
+        renderer.initTexture(texture);
+        if (performance.now() >= deadline) break;
+    }
+}
+
 function updateTextureLOD(texture: THREE.Texture): void {
     const bounds = cacheTextureLOD.get(texture);
-    if (bounds) updateBoundTexture(texture, (gl, target) => gl.texParameteri(target, gl.TEXTURE_BASE_LEVEL, Math.max(bounds[0], Math.min(bounds[1], textureDetail))));
+    if (bounds) updateBoundTexture(texture, (gl, target) => {
+        const preview = previews.get(texture) ?? 0;
+        if (preview && !texture.source.dataReady) {
+            const compressed = texture as THREE.CompressedArrayTexture;
+            for (let level = preview; level < compressed.mipmaps.length; level++) {
+                const mip = compressed.mipmaps[level], data = mip.data as Uint8Array;
+                if (compressed.isCompressedArrayTexture)
+                    gl.compressedTexSubImage3D(target, level, 0, 0, 0, mip.width, mip.height, compressed.image.depth, texture.format, data);
+                else gl.compressedTexSubImage2D(target, level, 0, 0, mip.width, mip.height, texture.format, data);
+            }
+        }
+        gl.texParameteri(target, gl.TEXTURE_BASE_LEVEL, Math.max(preview, bounds[0], Math.min(bounds[1], textureDetail)));
+    });
 }
 
 function updateBoundTexture(texture: THREE.Texture, update: (gl: WebGL2RenderingContext, target: number) => void): void {
@@ -86,8 +159,11 @@ function updateBoundTexture(texture: THREE.Texture, update: (gl: WebGL2Rendering
     const previous = gl.getParameter(binding);
 
     gl.bindTexture(target, object);
-    update(gl, target);
-    gl.bindTexture(target, previous);
+    try {
+        update(gl, target);
+    } finally {
+        gl.bindTexture(target, previous);
+    }
 }
 
 export function registerTextureLOD(texture: THREE.Texture, bounds: [number, number]): void {
@@ -97,8 +173,9 @@ export function registerTextureLOD(texture: THREE.Texture, bounds: [number, numb
     const onUpdate = texture.onUpdate;
 
     texture.onUpdate = function () {
-        if (onUpdate) onUpdate.call(this, texture);
+        if (texture.source?.dataReady) forgetPreview(texture);
         updateTextureLOD(texture);
+        if (onUpdate) onUpdate.call(this, texture);
     };
     updateTextureLOD(texture);
 }

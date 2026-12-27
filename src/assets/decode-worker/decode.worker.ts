@@ -1,4 +1,5 @@
 import DecodeEngine from "./decode-engine";
+import { setSectorProgressHandler } from "./decode-cache";
 import { initializeFileStorage, isWebKit } from "../../browser";
 import type { MainToWorkerMessage_T, WorkerToMainMessage_T } from "./decode-protocol";
 import { selectAssetFiles, setServedAssets, hasStreamedPack } from "../asset-source";
@@ -102,6 +103,7 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
                 isETC2 = msg.isETC2;
                 await initializeFileStorage();
                 setServedAssets(msg.servedAssets);
+                setSectorProgressHandler((progress, rejected) => post({ type: "sectorProgress", progress, rejected }));
                 if (msg.assetFiles) await selectAssetFiles(msg.assetFiles);
 
                 if (!isWebKit && hasStreamedPack())
@@ -118,7 +120,7 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
         }
         case "decode": {
             try {
-                const library = await engine.decodeSectorTransfer(msg.sectorName, msg.settings, fromCache => post({ type: "sectorCache", requestId: msg.requestId, sectorName: msg.sectorName, fromCache }));
+                const library = await engine.decodeSectorTransfer(msg.sectorName, msg.settings, fromCache => post({ type: "sectorCache", requestId: msg.requestId, sectorName: msg.sectorName, fromCache }), msg.skipPrepared);
 
                 if (msg.flushAssets) await engine.flushStoredAssets();
 

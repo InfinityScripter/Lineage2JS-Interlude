@@ -250,6 +250,8 @@ export class NWindowManager {
             if (key.startsWith(prefix)) preferences.removeItem(key);
     }
 
+    public getTownPrefetch() { return this.asset.getParent().getComponent("network").movement.townPrefetch; }
+
     public getWindowOwner() { return this.windowOwner; }
 
     public setWindowOwner(owner: string) {

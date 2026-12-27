@@ -3,6 +3,7 @@ import type { Material, Object3D, PerspectiveCamera, WebGLRenderer } from "three
 import type InstancedSpriteBatcher from "../../objects/emitters/instanced-sprite-batcher";
 import type { SectorObject } from "../../objects/zone-object";
 import { getLocalUniforms } from "../../materials/global-uniforms";
+import { clearTexturePreviews, initSectorTexture, refineSectorTextures } from "../../materials/texture-settings";
 import type L2Environment from "../l2-env";
 import ProgramVariants from "../program-variants";
 import type ProjectorComponent from "./projector-component";
@@ -191,6 +192,7 @@ export class SectorWarmupComponent {
     protected readonly programVariants: ProgramVariants;
     protected readonly pendingSectorWarmups: SectorWarmup_T[] = [];
     protected readonly pendingShaderCompiles = new Set<THREE.Object3D>();
+    protected wasLoading = false;
 
     // deferred shader link/compile error reporting, see processShaderDiagnostics
     protected readonly pendingShaderChecks: any[] = [];
@@ -207,6 +209,7 @@ export class SectorWarmupComponent {
     public queueShaderCompile(root: Object3D): void { this.pendingShaderCompiles.add(root); }
 
     public onContextRestored(): void {
+        clearTexturePreviews();
         for (const job of this.pendingSectorWarmups)
             for (const binding of job.materialQueue) binding.program = null;
     }
@@ -228,7 +231,9 @@ export class SectorWarmupComponent {
 
     public update(environment: L2Environment, worldLoading: boolean, enhancedFog: boolean): void {
         this.programVariants.update(worldLoading, enhancedFog);
-        this.processSectorWarmups(environment);
+        if (!worldLoading && !this.wasLoading) refineSectorTextures(this.renderer, this.handlers.getBudget());
+        this.wasLoading = worldLoading;
+        this.processSectorWarmups(environment, worldLoading);
         for (const root of this.pendingShaderCompiles) {
             if (!root.parent) continue;
             root.traverse(object => { // compile() rebuilds the cache key of every material it is handed, 25 ms for a warmed sector
@@ -258,7 +263,7 @@ export class SectorWarmupComponent {
         this.processShaderDiagnostics();
     }
 
-    protected processSectorWarmups(environment: L2Environment) {
+    protected processSectorWarmups(environment: L2Environment, worldLoading: boolean) {
         pollStaticLighting();
         let jobIndex = -1;
         let jobDistance = Infinity;
@@ -305,7 +310,8 @@ export class SectorWarmupComponent {
 
                 if (job.warmedTextures.has(texture)) continue;
 
-                this.renderer.initTexture(texture);
+                if (worldLoading) initSectorTexture(this.renderer, texture, binding.material);
+                else this.renderer.initTexture(texture);
                 job.warmedTextures.add(texture);
 
                 if (binding.textureQueue.length > 0 && performance.now() >= deadline) return;
