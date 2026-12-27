@@ -578,7 +578,10 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         });
         window.addEventListener("focus", () => this.updateTitle());
         window.addEventListener("blur", () => this.updateTitle());
-        document.addEventListener("visibilitychange", () => this.updateTitle());
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) this.communityWnd?.viewer.cancelPendingAction();
+            this.updateTitle();
+        });
         this.loadOptions();
     }
 

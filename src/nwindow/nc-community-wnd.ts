@@ -134,6 +134,7 @@ export class NCCommunityWnd {
         this.element.focus();
     }
     public hide() {
+        this.viewer.cancelPendingAction();
         if (!this.folded.hidden) this.layer.place(this.element, this.folded.offsetLeft, this.folded.offsetTop);
         this.element.hidden = true;
         this.folded.hidden = true;

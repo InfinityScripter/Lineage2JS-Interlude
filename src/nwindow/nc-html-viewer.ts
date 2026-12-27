@@ -486,7 +486,8 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
     public onLink: (path: string) => void = null;
     public onFile: (path: string) => void = null;
     protected bindBoardButton?(button: HTMLElement, label: string, action: string): void;
-    private servicePage: HTMLElement = null;
+    protected cancelPendingAction?(): void;
+    protected servicePage: HTMLElement = null;
     public onHide: () => void = null;
     public onConfirm: (text: string, onOk: () => void) => void = null;
     protected readonly layer: NDomLayer;
@@ -642,6 +643,7 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
         this.servicePage?.remove();
         this.servicePage = hasTouchLayout() ? createTouchService(this.element.parentElement, tokens,
             action => this.dispatch(action), async () => {
+                this.cancelPendingAction?.();
                 await this.loadControlTextures(tokens);
                 if (serial !== this.loadSerial || !this.servicePage) return;
                 this.servicePage.remove();

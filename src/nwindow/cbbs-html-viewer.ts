@@ -8,6 +8,7 @@ const towns = new Map<string, [number, number]>([
 ]);
 
 const boardTimerPeriod = 10000 * Math.fround(0.001);
+const TRAVEL_INTERVAL_MS = 300; // ServerBypass rejects commands for three 100 ms ticks without replying.
 
 const arrBoardTokens = ["ROOT_BID", "THREAD_ORDER", "BID", "STEP", "PARENT_BID", "CHAR_ID", "CHAR_NAME", "ACCOUNT_ID", "ACCOUNT_NAME", "WORLD_ID", "WRITER", "TITLE", "CONTENT", "POST_DATE", "MODIFY_DATE", "READ_COUNT", "STATUS", "IP", "COMMENT", "THREAD"];
 
@@ -27,6 +28,8 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
     protected readonly arrBoardCounts = [0, 0, 0];
     protected boardMode = BoardMode_T.Html;
     protected boardTimerElapsed = 0;
+    private travelAfter = 0;
+    private pendingTravel: { page: HTMLElement, target: string } = null;
 
     public tick(deltaSeconds: number) { // Console Tick 0x1007fa5c: strict greater-than, subtract one interval.
         super.tick(deltaSeconds);
@@ -37,6 +40,15 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
         if (elapsed > period) {
             this.boardTimerElapsed = Math.fround(elapsed - period);
             this.boardPending = false;
+        }
+
+        if (this.pendingTravel) {
+            const late = performance.now() - this.travelAfter;
+            if (late < 0) return;
+            const { page, target } = this.pendingTravel;
+            this.cancelPendingAction();
+            if (late < TRAVEL_INTERVAL_MS && page === this.servicePage && page.isConnected && !document.hidden && !this.element.parentElement.hidden)
+                this.dispatch(target);
         }
     }
 
@@ -74,10 +86,26 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
         this.boardPending = true;
     }
 
-    public dispatchCommand(target: string): number { return super.dispatch(target); }
+    public cancelPendingAction() {
+        if (!this.pendingTravel) return;
+        this.pendingTravel = null;
+        this.boardPending = false;
+    }
+
+    public dispatchCommand(target: string): number {
+        this.cancelPendingAction();
+        return super.dispatch(target);
+    }
 
     public dispatch(target: string): number {
-        if (this.boardPending) return 0;
+        if (!target || this.boardPending) return 0;
+
+        if (this.servicePage && performance.now() < this.travelAfter &&
+            (target === "bypass _bbstop;gatekeeper/main.html" || target.startsWith("bypass _bbsteleport;"))) {
+            this.pendingTravel = { page: this.servicePage, target };
+            this.waitForBoard();
+            return 1;
+        }
 
         this.resetBoardFragments();
         const result = super.dispatch(target);
@@ -88,6 +116,8 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
 
     public async setBoardHtml(html: string) { // 0x100421d0: counters count arrivals, including repeated IDs.
         if (!html) return;
+        this.cancelPendingAction();
+        this.travelAfter = performance.now() + TRAVEL_INTERVAL_MS;
         if (html[0] === "<") {
             this.boardPending = false;
             this.boardMode = BoardMode_T.Html;
