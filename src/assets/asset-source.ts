@@ -4,13 +4,22 @@ import type CabinetFileReader from "./cabinet-file-reader";
 import { startLoadingStep } from "../loading-profile";
 
 export type AssetFiles_T = [string, File][];
+export type PreparedPart_T = [hash: string, bytes: number];
+export function isPreparedPart(part: unknown): part is PreparedPart_T {
+    return Array.isArray(part) && part.length === 2 && typeof part[0] === "string" && /^[0-9a-f]{64}$/.test(part[0]) &&
+        Number.isSafeInteger(part[1]) && part[1] >= 13 && part[1] <= 8 * 1024 * 1024;
+}
+
 export type ServedAssets_T = {
     files: Record<string, string>;
     version: string;
     fallbacks?: string[];
     readParts?: boolean;
+    characterParts?: boolean;
     parts?: { modified: number; sizes: Record<string, number> };
     prepared?: Record<string, number>;
+    preparedParts?: Record<string, PreparedPart_T[]>;
+    preparedETC2?: Record<string, PreparedPart_T[]>;
 };
 
 type AssetEntry_T = { path: string; file?: File; read(): Promise<Blob | Uint8Array>; open?(): Promise<CabinetFileReader>; };
@@ -103,6 +112,8 @@ export async function openAssetReader(path: string) { return isServedAsset(path)
 export function getRawAssetSourceId() { return assetFiles ? assetSourceId : getAssetSourceId(); }
 export function getAssetSourceId() { return servedAssets.version ? `${assetSourceId}-${servedAssets.version}` : assetSourceId; }
 export function getServedAssets() { return servedAssets; }
+export let isETC2 = false;
+export function setETC2Textures(enabled: boolean): void { isETC2 = enabled; }
 export function hasStreamedPack(): boolean { return readsParts() && !!servedAssets.parts; }
 export function setAssetParts(enabled: boolean) { servedAssets.readParts = enabled; } // the page server can send parts of client files, no need to copy whole ones
 export function setServedAssets(assets: ServedAssets_T) {
@@ -124,11 +135,20 @@ export function setServedAssets(assets: ServedAssets_T) {
 
     servedAssets = { files: Object.assign(Object.create(null), assets.files), version: assets.version, fallbacks: fallbacks.slice(), readParts: assets.readParts === true };
     if (parts) servedAssets.parts = { modified: parts.modified, sizes: Object.assign(Object.create(null), parts.sizes) };
+    if (parts && assets.characterParts === true) servedAssets.characterParts = true;
     if (parts && assets.prepared && /^[a-z0-9]+-[a-z0-9]+$/.test(assets.version)) {
         servedAssets.prepared = Object.create(null);
-        for (const [file, bytes] of Object.entries(assets.prepared))
-            if (/^\d{2}_\d{2}\.v\d+\.[0-9a-f]{8}\.bin$/.test(file) && Number.isSafeInteger(bytes) && bytes >= 13 && bytes <= 512 * 1024 * 1024)
-                servedAssets.prepared[file] = bytes;
+        for (const [file, bytes] of Object.entries(assets.prepared)) {
+            if (!/^\d{2}_\d{2}\.v\d+\.[0-9a-f]{8}\.bin$/.test(file) || !Number.isSafeInteger(bytes) || bytes < 13 || bytes > 512 * 1024 * 1024) continue;
+            servedAssets.prepared[file] = bytes;
+            if (!globalThis.crypto?.subtle) continue;
+            for (const key of ["preparedParts", "preparedETC2"] as const) {
+                const start = assets[key]?.[file];
+                if (!Array.isArray(start) || !start.length || start.length > 64 || !start.every(isPreparedPart)) break;
+                servedAssets[key] ??= Object.create(null);
+                servedAssets[key][file] = start;
+            }
+        }
     }
     servedFallbacks = new Set(fallbacks);
 }

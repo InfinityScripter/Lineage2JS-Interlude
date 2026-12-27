@@ -1314,12 +1314,12 @@ export class SectorObject extends GameObject {
         return entry.uri;
     }
 
-    public getSoundData(soundName: string): Uint8Array | Blob {
+    public getSoundData(soundName: string): string | Uint8Array | Blob {
         const entry = (this as any).decodeLibrary?.soundBlobCache?.get(soundName);
 
-        if (!entry?.data) throw new Error(`Sector '${this.name}' has no decoded sound '${soundName}'.`);
-
-        return entry.data;
+        if (entry?.data) return entry.data;
+        if (entry?.uri?.startsWith("prepared/")) return entry.uri;
+        throw new Error(`Sector '${this.name}' has no decoded sound '${soundName}'.`);
     }
 
     public getPermeatingLights(bounds: Box3, target: string[], forcedRegionTag: string = "None", forcedRegion: number = 0): string[] {

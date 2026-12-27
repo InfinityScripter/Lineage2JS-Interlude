@@ -3,19 +3,18 @@ import type { LoadSettings_T } from "@l2js/engine/contracts/config";
 import type { RejectedSector_T, SectorProgress_T } from "./decode-protocol";
 import { openAssetCatalog, storeAssetCatalog } from "./asset-catalog";
 import { restorePackageAssets } from "./package-cache";
-import { getServedAssets, hasStreamedPack } from "../asset-source";
+import { getServedAssets, hasStreamedPack, isETC2 } from "../asset-source";
+import { readPreparedPart, receivePrepared, InvalidPreparedSector } from "./prepared-download";
+import { preparedSoundUri } from "./prepared-sounds";
+import { restorePreparedBatches } from "../decoders/batch-data";
 import requestWebLock from "../web-lock";
 import { startLoadingStep } from "../../loading-profile";
 import { CACHE_TTL_MS, isCacheEnabled, isCacheWritable, getCacheVersion, hashSettings, getCacheDir, getWritableCacheDir, findCacheFile, getSharedCacheMode, writeCacheBytes, handleCacheWriteFailure } from "./cache-storage";
 
 const ASSET_CATALOGS = ["npc_runtime", "skill_visuals", "effect_templates", "character_effects", "character_sounds", "character_equipment", "character_parts"];
 const COPY_SIZE = 32 * 1024 * 1024;
-const PREPARED_IDLE_MS = 10000;
-const PREPARED_WINDOW_MS = 120000;
-const PREPARED_WINDOWS = 3;
 let lastPrefetch: { version: string, file: string, signal: AbortSignal, until: number } = null;
 
-class InvalidPreparedSector extends Error {}
 let progressHandler: (progress: SectorProgress_T, rejected?: RejectedSector_T) => void;
 
 export function setSectorProgressHandler(handler: typeof progressHandler): void {
@@ -51,96 +50,82 @@ export function reportSectorFile(sector: string, settings: LoadSettings_T, file:
         reportSectorProgress({ sector, state, loaded: file.size, total: file.size });
 }
 
-async function downloadSector(sector: string, settings: LoadSettings_T, signal?: AbortSignal): Promise<Blob | null> {
-    const file = cacheFileName(sector, settings), bytes = preparedSize(file, settings);
-    if (!bytes || signal?.aborted) return null;
+async function downloadSector(sector: string, settings: LoadSettings_T, signal?: AbortSignal, cachedOnly = false): Promise<Blob | null> {
+    const file = cacheFileName(sector, settings);
+    const { version, preparedParts, preparedETC2 } = getServedAssets();
+    const parts = (isETC2 && preparedETC2?.[file]) || preparedParts?.[file];
+    const fullSize = preparedSize(file, settings);
+    if (!fullSize || signal?.aborted || cachedOnly && !parts) return null;
 
+    const bytes = parts ? parts.reduce((sum, [, size]) => sum + size, 0) : fullSize;
     let received = 0, lastUpdate = 0;
-    const version = getServedAssets().version;
     const report = (state: SectorProgress_T["state"], rejected?: RejectedSector_T) =>
         reportSectorProgress({ sector, state, loaded: received, total: bytes }, rejected);
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    signal?.addEventListener("abort", abort, { once: true });
-    // Keep a slow transfer if at least a third arrived by 2 min and two thirds by 4 min.
-    // The idle timer still stops a stalled download within 10 seconds.
-    let checkpoint = 1;
-    function checkProgress() {
-        if (checkpoint >= PREPARED_WINDOWS || received * PREPARED_WINDOWS < bytes * checkpoint) return abort();
-        checkpoint++;
-        deadline = setTimeout(checkProgress, PREPARED_WINDOW_MS);
+    function progress(loaded: number) {
+        received = Math.max(received, loaded);
+        const now = performance.now();
+        if (now - lastUpdate >= 100) {
+            lastUpdate = now;
+            report("downloading");
+        }
     }
-    let deadline = setTimeout(checkProgress, PREPARED_WINDOW_MS);
-    let timeout = setTimeout(abort, PREPARED_IDLE_MS);
+
     try {
-        report("downloading");
-        const response = await fetch(`prepared/${version}/${file}`, {
-            signal: controller.signal, priority: signal ? "low" : "high", redirect: "error"
-        });
-        if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-        // A whole decoded city can be hundreds of MB. Coalesce small network chunks,
-        // check the header and let the file writer apply backpressure on the network.
-        const blockSize = 4 * 1024 * 1024;
-        let used = 0, buffer = new Uint8Array(Math.min(bytes, blockSize));
-        const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-            transform(chunk, stream) {
-                if (!chunk.byteLength) return;
-                clearTimeout(timeout);
-                timeout = setTimeout(abort, PREPARED_IDLE_MS);
-                if (received + chunk.byteLength > bytes) throw new InvalidPreparedSector("Oversized prepared sector");
-                for (let offset = 0; offset < chunk.byteLength;) {
-                    const count = Math.min(buffer.length - used, chunk.byteLength - offset);
-                    buffer.set(chunk.subarray(offset, offset + count), used);
-                    offset += count;
-                    received += count;
-                    used += count;
-                    if (used === buffer.length) {
-                        if (received === used && !isSerializedLibrary(buffer.buffer)) throw new InvalidPreparedSector("Invalid prepared sector");
-                        stream.enqueue(buffer);
-                        const now = performance.now();
-                        if (now - lastUpdate >= 100) {
-                            lastUpdate = now;
-                            report("downloading");
-                        }
-                        buffer = new Uint8Array(Math.min(bytes - received, blockSize));
-                        used = 0;
-                    }
+        if (parts) {
+            const files: Blob[] = [];
+            let offset = 0, downloaded = false;
+            for (const part of parts) {
+                const onBytes = (count: number) => {
+                    if (!downloaded) report("downloading");
+                    downloaded = true;
+                    progress(offset + count);
+                };
+                const data = await readPreparedPart(part, settings, { signal, cachedOnly, progress: onBytes });
+                if (!data) return null;
+                if (signal && !(data instanceof File)) {
+                    report("fallback");
+                    return null;
                 }
-            },
-            flush() {
-                if (received !== bytes) throw new InvalidPreparedSector("Incomplete prepared sector");
+                files.push(data);
+                offset += data.size;
+                received = offset;
+                signal?.throwIfAborted();
             }
-        }));
-        let handle: FileSystemFileHandle, writable: FileSystemWritableFileStream;
-        if (isCacheWritable(settings)) {
-            try {
-                handle = await (await getWritableCacheDir(settings)).getFileHandle(file, { create: true });
-                writable = await handle.createWritable();
-            } catch (error) { handleCacheWriteFailure(settings, error); }
+            const result = new Blob(files);
+            if (!isSerializedLibrary(await result.slice(0, 5).arrayBuffer())) throw new InvalidPreparedSector("Invalid prepared map");
+            report(!downloaded ? "cache" : files.every(part => part instanceof File) ? "saved" : "memory");
+            return result;
         }
-        if (!writable) {
-            if (signal) {
-                controller.abort();
-                report("fallback");
-                return null;
+
+        report("downloading");
+        return await receivePrepared(file, bytes, { signal, progress }, async (body, aborted) => {
+            let handle: FileSystemFileHandle, writable: FileSystemWritableFileStream;
+            if (isCacheWritable(settings)) {
+                try {
+                    handle = await (await getWritableCacheDir(settings)).getFileHandle(file, { create: true });
+                    writable = await handle.createWritable();
+                } catch (error) { handleCacheWriteFailure(settings, error); }
             }
-            const data = await new Response(body).blob();
-            report("memory");
-            return data;
-        }
-        await body.pipeTo(writable, { signal: controller.signal });
-        const saved = await handle.getFile();
-        report("saved");
-        return saved;
+            if (!writable) {
+                if (signal) {
+                    await body.cancel();
+                    report("fallback");
+                    return null;
+                }
+                const data = await new Response(body).blob();
+                report("memory");
+                return data;
+            }
+            await body.pipeTo(writable, { signal: aborted });
+            const saved = await handle.getFile();
+            report("saved");
+            return saved;
+        }, true);
     } catch (error) {
         report(signal?.aborted ? "cancelled" : "fallback", error instanceof InvalidPreparedSector ? { file, version } : undefined);
         if (error instanceof DOMException && error.name === "QuotaExceededError") handleCacheWriteFailure(settings, error);
         if (!signal?.aborted) console.warn(`[decode-cache] cannot download '${sector}', using the original files:`, error);
         return null;
-    } finally {
-        clearTimeout(deadline);
-        clearTimeout(timeout);
-        signal?.removeEventListener("abort", abort);
     }
 }
 
@@ -222,7 +207,7 @@ export async function openCachedLibrary(sectorName: string, settings: LoadSettin
 
     return requestWebLock(fileName, async () => {
         const local = await getCachedFile(sectorName, settings);
-        const file = local ?? (skipPrepared ? null : await downloadSector(sectorName, settings));
+        const file = local ?? await downloadSector(sectorName, settings, undefined, skipPrepared);
 
         if (!file) return null;
 
@@ -230,6 +215,17 @@ export async function openCachedLibrary(sectorName: string, settings: LoadSettin
             const seekable = isAssetCatalog(sectorName) ? await openAssetCatalog(file) : await openLibraryFile(file);
             if (/^\d{2}_\d{2}$/.test(sectorName) && seekable.library.sector?.join("_") !== sectorName)
                 throw new Error("Cached coordinates do not match " + sectorName);
+            const library = seekable.library;
+            if (library.preparedSounds) {
+                for (const [name, part] of library.preparedSounds) {
+                    const sound = library.soundBlobCache.get(name);
+                    if (sound?.assetName !== name || sound.data) throw new Error("Invalid prepared sound: " + name);
+                    sound.uri = preparedSoundUri(part);
+                }
+                delete library.preparedSounds;
+                await hydrateLibraryFile(seekable, [library.geometries, library.staticMeshBatches]);
+                restorePreparedBatches(library);
+            }
             seekable.packageBuffers = new Set();
             if (!await restorePackageAssets(seekable.library, settings, preparePackageAsset, seekable.packageBuffers)) {
                 reportSectorFile(sectorName, settings, file, "fallback");

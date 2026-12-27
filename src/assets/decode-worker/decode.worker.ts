@@ -2,7 +2,7 @@ import DecodeEngine from "./decode-engine";
 import { setSectorProgressHandler } from "./decode-cache";
 import { initializeFileStorage, isWebKit } from "../../browser";
 import type { MainToWorkerMessage_T, WorkerToMainMessage_T } from "./decode-protocol";
-import { selectAssetFiles, setServedAssets, hasStreamedPack } from "../asset-source";
+import { selectAssetFiles, setServedAssets, hasStreamedPack, isETC2, setETC2Textures } from "../asset-source";
 import { withAssetSources, releaseAssetSources, setPartReadHandler } from "../unreal/asset-handle";
 import { setLoadingStepHandler, type LoadingPackage_T, type LoadingStep_T } from "../../loading-profile";
 import { serializeLibraryBuffer, transcodeLibraryTextures } from "./library-serializer";
@@ -22,7 +22,6 @@ const PROGRESS_INTERVAL_MS = 250;
 type WorkerProgress_T = { requestId: number, type: MainToWorkerMessage_T["type"], started: number, steps: Record<string, { ms: number, count: number }>, active: Map<number, LoadingPackage_T>, lastUpdate: number, timer: number };
 let currentProgress: WorkerProgress_T = null;
 const SECTOR_TEXTURE_SIZE = 256, OBJECT_TEXTURE_SIZE = 512; // the largest side of a texture on phones: a page there gets 1-1.5 GB in all
-let isETC2 = false;
 
 function post(message: WorkerToMainMessage_T, transfer?: Transferable[]) {
     if (currentProgress && "requestId" in message && message.requestId === currentProgress.requestId && message.type !== "sectorCache") updateProgress(currentProgress);
@@ -100,7 +99,7 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
     switch (msg.type) {
         case "init": {
             try {
-                isETC2 = msg.isETC2;
+                setETC2Textures(msg.isETC2);
                 await initializeFileStorage();
                 setServedAssets(msg.servedAssets);
                 setSectorProgressHandler((progress, rejected) => post({ type: "sectorProgress", progress, rejected }));

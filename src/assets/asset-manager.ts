@@ -21,10 +21,12 @@ const DEFAULT_CHAR_INDEX = 1;
 import { WebGLCapabilities } from "three/src/renderers/webgl/WebGLCapabilities";
 import { createSectorStaticMeshDecodeJob, decodeAnimations, decodeObject3D, decodePackage, decodeSectorCoreSteps, decodeSpawnableStaticMesh, stepSectorStaticMeshDecodeJob } from "./decoders/object3d-decoder";
 import decodeEnv from "./decoders/env-decoder";
-import DecodeWorkerClient, { setETC2Textures } from "./decode-worker/decode-worker-client";
+import DecodeWorkerClient from "./decode-worker/decode-worker-client";
+import { setETC2Textures } from "./asset-source";
 import { ETC2_PUNCH_FORMAT } from "./dds/etc-transcode";
 import type { ClientConfig_T, GameStrings_T, WorldGuide_T, MatineeScene_T, PlayerSkillInfo_T, UITexture_T } from "./decode-worker/decode-protocol";
 import { hasCachedLibrary, prefetchTown } from "./decode-worker/decode-cache";
+import { readPreparedSound } from "./decode-worker/prepared-sounds";
 import { findCacheFile } from "./decode-worker/cache-storage";
 import { refreshSoundBlobUris, revokeSoundUri } from "./sound-uris";
 import { AnimationClip, MathUtils, Matrix4, Vector3 } from "three";
@@ -349,6 +351,10 @@ export class AssetManager implements IEngineComponent<GameManager> {
         return prefetchTown(sector, signal, this.loadSettings);
     }
 
+    public readPreparedSound(uri: string, signal: AbortSignal): Promise<ArrayBuffer> {
+        return readPreparedSound(uri, this.loadSettings, signal);
+    }
+
     public isAreaLoaded(renderManager: RenderManager, position: THREE.Vector3): boolean {
         const progress = this.getAreaLoadProgress(renderManager, position);
 
@@ -403,7 +409,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
         this.hasS3TC = !!manRender.renderer.extensions.get("WEBGL_compressed_texture_s3tc");
         const isETC2 = textureMode !== "rgba" && !this.hasS3TC && !!manRender.renderer.extensions.get("WEBGL_compressed_texture_etc");
 
-        setETC2Textures(isETC2);
+        setETC2Textures(isETC2 && this.decodeWorkerPoolSize > 0);
         if (isETC2) (manRender.renderer.getContext() as any)[ETC2_PUNCH_FORMAT] = ETC2_PUNCH_FORMAT; // three.js looks the formats it does not know up here
         this.preferCompressedTextures = textureMode === "compressed" || isETC2 || (textureMode === "auto" && this.hasS3TC);
 

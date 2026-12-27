@@ -19,6 +19,7 @@ import SystemMessage_T from "../nwindow/system-message";
 import { isTouchMode } from "../touch/touch-mode";
 import { watchPhoneResume } from "./phone-resume";
 import { warmParts } from "../assets/warm-parts";
+import { isWebKit } from "../browser";
 
 export enum GMTransferPhase_T { Idle, Queued, Restart, Reconnect, Login, SelectServer, SelectCharacter, Complete }
 
@@ -453,7 +454,7 @@ export class NetworkSession {
         this.network.getParent().getComponent("input").resetFollowCamera();
 
         const sector = render.getSectorId(render.player.position);
-        void warmParts(sector.join("_"));
+        void warmParts(isWebKit ? "common" : sector.join("_"));
         void this.network.movement.townPrefetch.request(...sector, true);
         void this.waitForWorld(this.network.actors.enterWorld(entry));
     }

@@ -1,5 +1,6 @@
 import waitForAreaLoad, { ENTRY_FOG_PRESET } from "./world-loading";
 import { warmParts } from "../assets/warm-parts";
+import { isWebKit } from "../browser";
 import PawnHeroComponent from "../objects/components/pawn-hero-component";
 import { setLoadingProgress, loadingTexts } from "../loading-progress";
 import type NetworkManager from "./network-manager";
@@ -240,7 +241,7 @@ export class NetworkActors {
 
         if (!isEquipmentOnly) this.bodyKeys.delete(actor);
         const meshType = this.getMeshType(appearance);
-        if (deferSoundsAndEffects) void warmParts("characters", PawnMeshType_T[meshType]);
+        if (deferSoundsAndEffects && !isWebKit) void warmParts("characters", PawnMeshType_T[meshType]);
         const group = await asset.getCharGroup(PawnMeshType_T[meshType]), index = group.index;
 
         if (this.appearanceRequests.get(actor) !== request || actor.isPendingKill()) return;
@@ -317,6 +318,7 @@ export class NetworkActors {
             return;
         }
 
+        if (isWebKit) void warmParts("characters", PawnMeshType_T[this.getMeshType(entry)]);
         const loading = asset.setAlwaysLoaded(render, sectorName, null, () => generation === this.teleportGeneration);
         asset.setStreaming(render, true);
         const level = await loading;

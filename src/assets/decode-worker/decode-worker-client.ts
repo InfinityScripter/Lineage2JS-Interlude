@@ -13,7 +13,7 @@ import { isCacheEnabled } from "./cache-storage";
 import { refreshSoundBlobUris } from "../sound-uris";
 import getNpcBundleName, { NPC_BUNDLE_SCRIPTS } from "./npc-bundle";
 import requestWebLock from "../web-lock";
-import { getAssetSourceId, getAssetFiles, getServedAssets } from "../asset-source";
+import { getAssetSourceId, getAssetFiles, getServedAssets, isETC2 } from "../asset-source";
 import { beginLoadingProfile, assignLoadingProfile, updateLoadingProfile, finishLoadingProfile, printLoadingProfile } from "../../loading-profile";
 
 const cacheScript = { scriptClasses: new Map<string, any>(), scriptFunctions: new Map<string, any>(), scriptStates: new Map<string, any>(), scriptObjects: new Map<string, any>() };
@@ -25,8 +25,6 @@ const cacheTextureIds = new WeakMap<ArrayBuffer, Set<string>>();
 const clients = new Set<DecodeWorkerClient>();
 const DECODE_PACKAGE_SWEEP_MS = isTouchMode() ? 1000 : 5000;
 const WORKER_RESTART_WORK = 60, SECTOR_WORK = 60; // small requests
-let isETC2 = false; // phones: the workers send ETC2 textures instead of S3TC ones
-export function setETC2Textures(enabled: boolean): void { isETC2 = enabled; }
 let nextProfileWorker = 1;
 const pendingTextureDisposals = new Set<ArrayBuffer>();
 const arrForgottenTextures: string[] = [];
@@ -129,6 +127,7 @@ function shareSounds(library: any): void {
 
     for (const [name, sound] of library.soundBlobCache) {
         const id = library.sharedSounds[name];
+        if (!id && sound.uri?.startsWith("prepared/")) continue;
 
         const data = sound.data instanceof ArrayBuffer ? new Uint8Array(sound.data) : sound.data;
 

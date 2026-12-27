@@ -748,7 +748,7 @@ export class DecodeEngine {
         if (cached) {
             try {
                 for (const sound of cached.library.soundBlobCache.values())
-                    if (!sound.assetName || !this.sentSoundIds.has(sound.assetName.toLowerCase()))
+                    if ((sound.data || !sound.uri?.startsWith("prepared/")) && (!sound.assetName || !this.sentSoundIds.has(sound.assetName.toLowerCase())))
                         sound.data = (sound.data as any).isLibraryChunk === true ? await getLibraryChunkBlob(cached, sound.data, sound.mimeType) : new Blob([sound.data], { type: sound.mimeType });
                 prepared = this.prepareTransfer(await this.hydrateSectorTransfer(cached));
             } catch (error) {
@@ -1937,6 +1937,10 @@ export class DecodeEngine {
 
         for (const [name, sound] of library.soundBlobCache) {
             if (!sound.assetName) throw new Error(`Sound '${name}' has no asset name.`);
+            if (!sound.data && sound.uri?.startsWith("prepared/")) {
+                transfer.soundBlobCache.set(name, sound);
+                continue;
+            }
 
             const id = sound.assetName.toLowerCase();
 

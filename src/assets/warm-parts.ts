@@ -18,13 +18,16 @@ let running = 0, isCached: Promise<boolean> = null;
  * Fetch the parts recorded by check/record-parts.py into the browser cache ahead of the worker, several at once.
  */
 export async function warmParts(name: string, character?: string): Promise<void> {
-    const { parts } = getServedAssets();
+    const { parts, characterParts } = getServedAssets();
 
     if (!readsParts() || !parts) return;
-    if (isWebKit && name !== "start") return; // it keeps about 60 MB, so a whole sector is dropped before the worker reads it
-
     const connection = (navigator as any).connection;
-    if (character && (connection?.saveData || /2g$/.test(connection?.effectiveType))) return;
+    if (isWebKit && name !== "start") {
+        // Only these ranges are shared with the decoder even if WebKit evicts them from the HTTP cache.
+        if (name !== "common" && !(name === "characters" && character && characterParts)) return;
+        if (navigator.serviceWorker?.controller?.scriptURL !== location.origin + "/play/parts-worker.js") return;
+    }
+    if ((character || name === "common") && (connection?.saveData || /2g$/.test(connection?.effectiveType))) return;
     const area = character || /^\d+_\d+$/.test(name) ? ++sector : 0;
     if (area) nextParts = null;
     try {
@@ -42,8 +45,9 @@ export async function warmParts(name: string, character?: string): Promise<void>
                 if (bounds[i + 1] <= size) files.push({ file: file.slice(bounds[i], bounds[i + 1]), path, sector: area });
         }
         if (!files.length || !await (isCached ??= keepsParts(files[0].file))) return;
-        if (area) {
-            if (area === sector) nextParts = indexPartReads(files);
+        if (area && area !== sector) return;
+        if (area && !isWebKit) {
+            nextParts = indexPartReads(files);
             return;
         }
         queue.push(...files);

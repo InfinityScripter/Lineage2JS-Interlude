@@ -15,6 +15,8 @@ const replaceBytes = new Uint8Array("OggS".split("").map(x => x.charCodeAt(0)));
 const AL_SOURCE_RADIUS_FALLBACK = 10; // ALAudioSubsystem::PlaySound uses 10 when Radius is zero.
 const AL_MAX_RADIUS_MULTIPLIER = 50; // Core.dll GAudioMaxRadiusMultiplier.
 const AMBIENT_CELL_SIZE = 4096;
+const AMBIENT_DOWNLOADS = 2;
+const AMBIENT_RETRY_MS = 15000;
 const arrNoAmbientSounds: AmbientCandidate_T[] = [];
 const tmpPosition = new Vector3();
 
@@ -895,7 +897,8 @@ export class AudioManager implements IEngineComponent<GameManager> {
     protected ambientRollOff: number;
     protected readonly ambientBufferCache = new Map<string, AudioBuffer>();
     protected readonly ambientSlotAnchors = new Map<string, number>();
-    protected readonly pendingAmbientBuffers = new Map<string, Promise<AudioBuffer | null>>();
+    protected readonly pendingAmbientBuffers = new Map<string, { pending: Promise<AudioBuffer | null>, controller?: AbortController }>();
+    protected readonly retryAmbientAfter = new Map<string, number>();
     protected readonly cacheSoundBuffers = new WeakMap<Uint8Array | Blob, Promise<AudioBuffer | null>>();
     protected readonly cacheDecodedSoundBuffers = new WeakMap<Uint8Array | Blob, AudioBuffer>();
 
@@ -1012,10 +1015,17 @@ export class AudioManager implements IEngineComponent<GameManager> {
         for (const candidate of candidates) {
             const component = candidate.component;
             const info = component.info;
-            const placed = this.playAmbientSound(info.uuid, info.soundName, component.soundData, info.position, info.volume * this.alAudio.ambientVolume, info.pitch, info.refDistance, info.maxDistance, info.looping, candidate.priority);
+            const data = component.soundData;
+            if (!this.canLoadAmbient(data)) continue;
+            const placed = this.playAmbientSound(info.uuid, info.soundName, data, info.position, info.volume * this.alAudio.ambientVolume, info.pitch, info.refDistance, info.maxDistance, info.looping, candidate.priority);
 
             if (!placed) break;
         }
+    }
+
+    protected canLoadAmbient(data: SoundData_T): boolean {
+        if (typeof data !== "string" || !data.startsWith("prepared/") || this.ambientBufferCache.has(data) || this.pendingAmbientBuffers.has(data)) return true;
+        return this.pendingAmbientBuffers.size < AMBIENT_DOWNLOADS && performance.now() >= (this.retryAmbientAfter.get(data) ?? 0);
     }
 
     // alaudio.dll 0x1000cb5f: a non-looping ambient is rerolled once per Sound->Duration slot counted from AmbientSoundStartTime, and enters the candidate list when appRand()%100 < AmbientRandom
@@ -1023,7 +1033,7 @@ export class AudioManager implements IEngineComponent<GameManager> {
         const buffer = typeof dataUri === "string" ? this.ambientBufferCache.get(dataUri) : this.cacheDecodedSoundBuffers.get(dataUri);
 
         if (!buffer) {
-            this.loadAmbientBuffer(dataUri);
+            if (this.canLoadAmbient(dataUri)) this.loadAmbientBuffer(dataUri);
             return false;
         }
 
@@ -1101,30 +1111,25 @@ export class AudioManager implements IEngineComponent<GameManager> {
         await this.ensureUnlocked();
 
         const buffer = await pendingBuffer;
+        if (this.activeAmbientSounds.get(id) !== entry) return;
         if (!buffer) {
             this.activeAmbientSounds.delete(id);
             return;
         }
 
-        if (this.activeAmbientSounds.get(id) !== entry) return;
-
         this.startAmbientSource(id, buffer, entry);
     }
 
-    protected async decodeAmbientBuffer(dataUri: string, soundType: string): Promise<AudioBuffer | null> {
+    protected async decodeAmbientBuffer(dataUri: string, soundType: string, signal?: AbortSignal): Promise<AudioBuffer | null> {
         try {
-            const res = await fetch(dataUri);
-            const raw = await res.arrayBuffer();
-            const buffer = await this.audioContext.decodeAudioData(raw);
-
-            this.ambientBufferCache.set(dataUri, buffer);
-
-            return buffer;
+            const raw = signal
+                ? await this.gameManager.getComponent("asset").readPreparedSound(dataUri, signal)
+                : await (await fetch(dataUri)).arrayBuffer();
+            if (signal?.aborted) return null;
+            return await this.audioContext.decodeAudioData(raw);
         } catch (e) {
-            console.warn(`Failed to decode ${soundType} sound ${dataUri}`, e);
+            if (!signal?.aborted) console.warn(`Failed to decode ${soundType} sound ${dataUri}`, e);
             return null;
-        } finally {
-            this.pendingAmbientBuffers.delete(dataUri);
         }
     }
 
@@ -1134,11 +1139,19 @@ export class AudioManager implements IEngineComponent<GameManager> {
         const cached = this.ambientBufferCache.get(dataUri);
         if (cached) return cached;
 
-        if (this.pendingAmbientBuffers.has(dataUri)) return this.pendingAmbientBuffers.get(dataUri)!;
+        const existing = this.pendingAmbientBuffers.get(dataUri);
+        if (existing) return existing.pending;
 
-        const pending = this.decodeAmbientBuffer(dataUri, soundType);
+        const controller = dataUri.startsWith("prepared/") ? new AbortController() : null;
+        const pending = this.decodeAmbientBuffer(dataUri, soundType, controller?.signal).then(buffer => {
+            if (controller?.signal.aborted) return null;
+            this.pendingAmbientBuffers.delete(dataUri);
+            if (buffer) this.ambientBufferCache.set(dataUri, buffer);
+            else if (controller) this.retryAmbientAfter.set(dataUri, performance.now() + AMBIENT_RETRY_MS);
+            return buffer;
+        });
 
-        this.pendingAmbientBuffers.set(dataUri, pending);
+        this.pendingAmbientBuffers.set(dataUri, { pending, controller });
 
         return pending;
     }
@@ -1414,11 +1427,17 @@ export class AudioManager implements IEngineComponent<GameManager> {
 
     // Sector re-decodes mint new blob URLs, so release the decoded PCM and URL together.
     public async releaseSound(dataUri: string) {
-        const pending = this.pendingAmbientBuffers.get(dataUri);
-        if (pending) await pending;
+        const request = this.pendingAmbientBuffers.get(dataUri);
+        if (dataUri.startsWith("prepared/")) {
+            if (!request && !this.ambientBufferCache.has(dataUri) && !this.retryAmbientAfter.has(dataUri)) return;
+            for (const component of this.ambientSounds) if (component.soundData === dataUri) return;
+            request?.controller?.abort();
+            this.pendingAmbientBuffers.delete(dataUri);
+            this.retryAmbientAfter.delete(dataUri);
+        } else if (request) await request.pending;
 
         this.ambientBufferCache.delete(dataUri);
-        URL.revokeObjectURL(dataUri);
+        if (dataUri.startsWith("blob:")) URL.revokeObjectURL(dataUri);
     }
 
     public updateListenerPosition(px: number, py: number, pz: number, fx: number, fy: number, fz: number, ux: number, uy: number, uz: number) {

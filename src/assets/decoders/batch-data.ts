@@ -728,4 +728,30 @@ export function buildStaticMeshBatchData(library: DecodeLibrary): StaticMeshBatc
     return manifest;
 }
 
+export function restorePreparedBatches(library: DecodeLibrary): void {
+    const { batches } = library.staticMeshBatches;
+    if (!batches.length) return;
+
+    const scratch = {
+        ...library,
+        geometries: { ...library.geometries },
+        materials: { ...library.materials },
+        leafActors: batches.map(batch => batch.actors.slice())
+    };
+    const rebuilt = buildStaticMeshBatchData(scratch);
+
+    if (rebuilt.unbatchable.length || rebuilt.batches.length !== batches.length || batches.some((batch, index) => {
+        const { actors } = rebuilt.batches[index];
+        return library.geometries[batch.geometry] || !library.materials[batch.materials] ||
+            actors.length !== batch.actors.length || actors.length !== batch.batchElements.length ||
+            actors.some((actor, i) => actor !== batch.actors[i] || actor.uuid !== batch.batchElements[i].uuid);
+    })) throw new Error("Invalid prepared mesh batches");
+
+    batches.forEach((batch, index) => {
+        const { geometry, colliderIndices, actorColliderIndices, actorColliders, lights, staticLighting, perActorAmbient } = rebuilt.batches[index];
+        library.geometries[batch.geometry] = scratch.geometries[geometry];
+        Object.assign(batch, { colliderIndices, actorColliderIndices, actorColliders, lights, staticLighting, perActorAmbient });
+    });
+}
+
 export default buildStaticMeshBatchData;

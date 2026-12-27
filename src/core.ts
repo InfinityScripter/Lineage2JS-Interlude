@@ -13,7 +13,7 @@ import fetchAsset, { readsParts, setAssetParts } from "./assets/asset-source";
 import pickAssetSource from "./asset-source-picker";
 import { setLoadingProgress, hideLoadingProgress, loadingTexts } from "./loading-progress";
 import loginServer from "./network/login-server";
-import { initializeBrowserCapabilities } from "./browser";
+import { initializeBrowserCapabilities, isWebKit } from "./browser";
 import { warmParts } from "./assets/warm-parts";
 // import { ensureWasmInitialized } from "@l2js/core";
 
@@ -119,7 +119,7 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
 
     if ((mobile || hostedParts) && !shared) {
         loadSettings._packageCache = false;
-        void warmParts("start").then(() => warmParts("common"));
+        void warmParts("start").then(() => { if (!isWebKit) void warmParts("common"); });
     }
 
     await preloadStartupSectors(loadSettings);
