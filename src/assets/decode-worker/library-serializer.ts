@@ -418,6 +418,7 @@ class LibraryDecoder {
     protected root: any;
     protected isSynchronous = false;
     public copiedBytes = 0;
+    public hasInlineViews = false;
 
     protected readonly chunks: (index: number, kind: number, byteLength: number) => any;
 
@@ -468,6 +469,7 @@ class LibraryDecoder {
                 return value;
             }
             case Tag.TypedArray: {
+                this.hasInlineViews = true; // Older messages keep views into the original input.
                 const kind = this.reader.u8();
                 const byteLength = this.reader.u32();
                 const Constructor = TYPED_ARRAY_KINDS[kind] as any;
@@ -679,10 +681,10 @@ export function deserializeLibrary(buffer: ArrayBuffer): any {
     return decoder.result();
 }
 
-export async function deserializeLibraryAsync(buffer: ArrayBuffer, copyChunks: boolean = false, yieldWork: () => Promise<number> = null): Promise<any> {
+export async function deserializeLibraryAsync(buffer: ArrayBuffer, copyChunks: boolean | "consume" = false, yieldWork: () => Promise<number> = null): Promise<any> {
     const { chunkCount } = readHeader(buffer);
     const entries = readEntries(buffer, chunkCount);
-    const decoder = createDecoder(buffer, HEADER_SIZE + chunkCount * CHUNK_ENTRY_SIZE, entries, copyChunks);
+    const decoder = createDecoder(buffer, HEADER_SIZE + chunkCount * CHUNK_ENTRY_SIZE, entries, !!copyChunks);
 
     let budget = DECODE_FRAME_MS;
 
@@ -691,8 +693,12 @@ export async function deserializeLibraryAsync(buffer: ArrayBuffer, copyChunks: b
 
         do {
             decoder.copiedBytes = 0;
-            for (let i = 0; i < DECODE_STEP_BATCH && decoder.copiedBytes < BUFFER_COPY_CHUNK_SIZE; i++)
-                if (!decoder.step()) return decoder.result();
+            for (let i = 0; i < DECODE_STEP_BATCH && decoder.copiedBytes < BUFFER_COPY_CHUNK_SIZE; i++) {
+                if (decoder.step()) continue;
+                // A worker sector can leave hundreds of MiB waiting for GC after every chunk was copied.
+                if (copyChunks === "consume" && !decoder.hasInlineViews) buffer.transfer?.(0);
+                return decoder.result();
+            }
         } while (performance.now() < deadline);
 
         if (yieldWork) budget = await yieldWork() || DECODE_FRAME_MS;

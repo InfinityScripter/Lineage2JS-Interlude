@@ -192,7 +192,7 @@ type PendingRequest_T = {
     workerIndex: number;
     isAsset: boolean;
     isRaw?: boolean;
-    copyChunks?: boolean;
+    isSector?: boolean;
     urgent?: boolean;
 };
 
@@ -1097,7 +1097,7 @@ export class DecodeWorkerClient {
                 isPackageDiscovery: message.type === "sectorPackages" || message.type === "packageDependencies",
                 isAsset,
                 isRaw,
-                copyChunks: true,
+                isSector: message.type === "decode",
                 urgent: message.type === "decodeCharacterEquipment" || message.type === "decodeSkill" && message.urgent
             });
 
@@ -1326,7 +1326,7 @@ export class DecodeWorkerClient {
                     continue;
                 }
 
-                const library = transferred || await deserializeLibraryAsync(buffer, request.copyChunks, () => this.yieldLibraryWork());
+                const library = transferred || await deserializeLibraryAsync(buffer, request.isSector ? "consume" : true, () => this.yieldLibraryWork());
 
                 shareScript(library);
                 refreshSoundBlobUris(library);

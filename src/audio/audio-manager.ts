@@ -949,6 +949,10 @@ export class AudioManager implements IEngineComponent<GameManager> {
             return;
         }
 
+        // A pending resume can keep decoded loops from previous maps alive until the first tap.
+        // The next frame after unlock will pick the sounds at the current position.
+        if (!this.unlocked && this.audioContext.state !== "running") return;
+
         const updatePan = moved || this.ambientRollOff !== this.alAudio.rollOff;
         this.ambientRollOff = this.alAudio.rollOff;
         const candidates = this.ambientCandidates;
