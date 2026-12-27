@@ -11,7 +11,8 @@ import { CACHE_TTL_MS, isCacheEnabled, isCacheWritable, getCacheVersion, hashSet
 const ASSET_CATALOGS = ["npc_runtime", "skill_visuals", "effect_templates", "character_effects", "character_sounds", "character_equipment", "character_parts"];
 const COPY_SIZE = 32 * 1024 * 1024;
 const PREPARED_IDLE_MS = 10000;
-const PREPARED_LIMIT_MS = 120000;
+const PREPARED_WINDOW_MS = 120000;
+const PREPARED_WINDOWS = 3;
 let lastPrefetch: { version: string, file: string, signal: AbortSignal, until: number } = null;
 
 class InvalidPreparedSector extends Error {}
@@ -61,7 +62,15 @@ async function downloadSector(sector: string, settings: LoadSettings_T, signal?:
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener("abort", abort, { once: true });
-    const deadline = setTimeout(abort, PREPARED_LIMIT_MS);
+    // Keep a slow transfer if at least a third arrived by 2 min and two thirds by 4 min.
+    // The idle timer still stops a stalled download within 10 seconds.
+    let checkpoint = 1;
+    function checkProgress() {
+        if (checkpoint >= PREPARED_WINDOWS || received * PREPARED_WINDOWS < bytes * checkpoint) return abort();
+        checkpoint++;
+        deadline = setTimeout(checkProgress, PREPARED_WINDOW_MS);
+    }
+    let deadline = setTimeout(checkProgress, PREPARED_WINDOW_MS);
     let timeout = setTimeout(abort, PREPARED_IDLE_MS);
     try {
         report("downloading");
@@ -75,6 +84,7 @@ async function downloadSector(sector: string, settings: LoadSettings_T, signal?:
         let used = 0, buffer = new Uint8Array(Math.min(bytes, blockSize));
         const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
             transform(chunk, stream) {
+                if (!chunk.byteLength) return;
                 clearTimeout(timeout);
                 timeout = setTimeout(abort, PREPARED_IDLE_MS);
                 if (received + chunk.byteLength > bytes) throw new InvalidPreparedSector("Oversized prepared sector");
@@ -147,7 +157,8 @@ export async function prefetchTown(sector: string, signal: AbortSignal, settings
     if (signal.aborted || !navigator.locks || connection?.saveData || /2g$/.test(connection?.effectiveType) || !isCacheWritable(settings)) return;
     const file = cacheFileName(sector, settings);
     if (skipPreparedDownload(sector, settings)) return;
-    const attempt = lastPrefetch = { version: getServedAssets().version, file, signal, until: performance.now() + PREPARED_LIMIT_MS };
+    // Keep the worker behind the same transfer until its lock is released, even on a slow link.
+    const attempt = lastPrefetch = { version: getServedAssets().version, file, signal, until: Infinity };
     let started = false;
     try {
         await requestWebLock(file, async () => {
