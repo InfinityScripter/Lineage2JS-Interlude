@@ -1,4 +1,4 @@
-import waitForAreaLoad from "./world-loading";
+import waitForAreaLoad, { ENTRY_FOG_PRESET } from "./world-loading";
 import PawnHeroComponent from "../objects/components/pawn-hero-component";
 import { setLoadingProgress, loadingTexts } from "../loading-progress";
 import type NetworkManager from "./network-manager";
@@ -338,7 +338,7 @@ export class NetworkActors {
         physics.setPawnZone(render.player, false, true);
         physics.setPawnVolumes(render.player);
 
-        await waitForAreaLoad(asset, render, () => generation === this.teleportGeneration);
+        await waitForAreaLoad(asset, render, () => generation === this.teleportGeneration, ENTRY_FOG_PRESET);
 
         if (generation !== this.teleportGeneration) return;
 
@@ -627,19 +627,19 @@ export class NetworkActors {
         setLoadingProgress(0.3, loadingTexts.skills());
         await this.network.items.skillListLoad;
 
+        const isActive = () => this.inWorld && generation === this.teleportGeneration;
         let areaLoadedAt = 0;
 
-        while (this.inWorld && generation === this.teleportGeneration) {
-            const isAreaLoaded = asset.isAreaLoaded(render, render.player.position);
+        while (true) {
+            await waitForAreaLoad(asset, render, isActive, ENTRY_FOG_PRESET);
+            if (!isActive()) return;
 
-            if (isAreaLoaded && !areaLoadedAt) areaLoadedAt = performance.now();
-            if (isAreaLoaded && render.areProgramsReady() && !this.isWaitingForCharacters(areaLoadedAt)) break;
+            areaLoadedAt ||= performance.now();
+            if (render.areProgramsReady() && !this.isWaitingForCharacters(areaLoadedAt)) break;
 
-            setLoadingProgress(isAreaLoaded ? 0.9 : 0.5, isAreaLoaded ? loadingTexts.nearbyCharacters(this.npcSpawnCount + this.npcSpawnWaiters.length) : loadingTexts.area());
+            setLoadingProgress(0.9, loadingTexts.nearbyCharacters(this.npcSpawnCount + this.npcSpawnWaiters.length));
             await new Promise(resolve => setTimeout(resolve, 100));
         }
-
-        if (!this.inWorld || generation !== this.teleportGeneration) return;
 
         if (!this.network.session.game.isPlayingReplay() && !this.network.movement.isMounted) {
             const player = render.player, movement = player.getComponent<PawnMovementComponent>("pawnMovement");

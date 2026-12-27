@@ -9,7 +9,7 @@ import GameManager from "./game/game-manager";
 import { detectSharedCache } from "./assets/decode-worker/shared-cache";
 import { shareCatalogs } from "./assets/decode-worker/decode-cache";
 import type { LoadSettings_T } from "@l2js/engine/contracts/config";
-import fetchAsset, { getServedAssets, setAssetParts } from "./assets/asset-source";
+import fetchAsset, { readsParts, setAssetParts } from "./assets/asset-source";
 import pickAssetSource from "./asset-source-picker";
 import { setLoadingProgress, hideLoadingProgress, loadingTexts } from "./loading-progress";
 import loginServer from "./network/login-server";
@@ -21,6 +21,7 @@ import { warmParts } from "./assets/warm-parts";
 
 
 export async function startCore(interactive: boolean = true): Promise<RenderManager | null> {
+    const sharedCache = detectSharedCache();
     await initializeBrowserCapabilities();
     // await ensureWasmInitialized();
 
@@ -33,6 +34,7 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
 
     const startTime = performance.now();
 
+    await pickAssetSource();
     const loadSettings: LoadSettings_T = {
         helpersZoneBounds: false,
         batching: {
@@ -42,7 +44,7 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
         cache: {
             enabled: true,
             version: DECODE_CACHE_VERSION,
-            shared: await detectSharedCache()
+            shared: await sharedCache
         },
         decodeWorkerPoolSize: isTouchMode() ? 1 : 3, // num workers, 0 will run on main thread; every worker costs a phone 60 MB and more
         textures: "auto",
@@ -105,19 +107,17 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
         ]
     } as const;
 
-    await pickAssetSource();
     const shared = !!(loadSettings.cache && loadSettings.cache.shared);
     const mobile = !!loginServer && isTouchMode();
-    // A hosted pack can serve ranges even without a shared decode cache.
-    setAssetParts(shared || (mobile && getServedAssets().readParts === true));
+    const hostedParts = !!loginServer && readsParts();
+    setAssetParts(shared || hostedParts);
 
     if (new URLSearchParams(location.search).has("precacheSectors")) {
         await runSectorPrecache(loadSettings);
         return null;
     }
 
-    // Keep decoded models and sectors, but don't duplicate entire texture and audio packages on a phone.
-    if (mobile && !shared) {
+    if ((mobile || hostedParts) && !shared) {
         loadSettings._packageCache = false;
         void warmParts("start").then(() => warmParts("common"));
     }

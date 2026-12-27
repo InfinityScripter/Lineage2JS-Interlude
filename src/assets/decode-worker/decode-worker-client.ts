@@ -1,9 +1,11 @@
 import { isTouchMode } from "../../touch/touch-mode";
+import { warmAfterRead } from "../warm-parts";
 import DecodeLibrary from "@l2js/engine/decode-library";
 import { getSharedScriptKey, type GameStrings_T, type WorldGuide_T, type MatineeScene_T, type UITexture_T, type PlayerSkillInfo_T, type WorkerToMainMessage_T, type PrecacheResult_T, type ClientConfig_T, type WorkerMemoryStats_T, type ConfirmSharedScriptMessage_T } from "./decode-protocol";
 import type { LocalizationProperty_T, LoadSettings_T } from "@l2js/engine/contracts/config";
 import type { ICharacterArmorSelection, INpcDefinition, ICharacterGroup, ICharacterEquipment, INpcEquipment } from "@l2js/engine/contracts/pawn";
 import type DecodeEngine from "./decode-engine";
+import type { AssetList_T } from "../asset-manager";
 import type { EffectTemplateOptions_T } from "./decode-protocol";
 import { deserializeLibraryAsync } from "./library-serializer";
 import { hasCachedLibrary } from "./decode-cache";
@@ -254,7 +256,7 @@ export class DecodeWorkerClient {
 
     public readonly ready: Promise<void>;
 
-    public constructor(poolSize: number = 1) {
+    public constructor(poolSize: number = 1, protected readonly assetList?: AssetList_T) {
         clients.add(this);
         if (poolSize === 0) {
             this.ready = this.initMainThread();
@@ -291,7 +293,7 @@ export class DecodeWorkerClient {
         worker.onmessage = (event: MessageEvent<WorkerToMainMessage_T>) => this.onMessage(index, event.data);
         worker.onerror = event => this.onWorkerDead(index, new Error(`decode worker crashed: ${event.message ?? "unknown error"}`));
         worker.onmessageerror = () => this.onWorkerDead(index, new Error("decode worker message failed to deserialize"));
-        worker.postMessage({ type: "init", assetFiles: getAssetFiles(), servedAssets: getServedAssets(), isETC2 });
+        worker.postMessage({ type: "init", assetList: this.assetList, assetFiles: getAssetFiles(), servedAssets: getServedAssets(), isETC2 });
     }
 
     protected maintainWorkers(): void {
@@ -318,7 +320,7 @@ export class DecodeWorkerClient {
         const { DecodeEngine } = await import(/* webpackChunkName: "modules/decode-engine" */ "./decode-engine");
 
         this.mainThreadEngine = new DecodeEngine();
-        await this.mainThreadEngine.initialize();
+        await this.mainThreadEngine.initialize(this.assetList);
     }
 
     public isDead(): boolean {
@@ -524,7 +526,7 @@ export class DecodeWorkerClient {
 
     protected async decodeLoadingSector(sectorName: string, settings: LoadSettings_T, isStreaming: boolean): Promise<DecodeLibrary> {
         if (this.isTerminated) throw new Error(`Decode worker terminated.`);
-        const worker = this.loadingWorker || (this.loadingWorker = this.precacheWorker || new DecodeWorkerClient(this.getLoadingWorkerPoolSize()));
+        const worker = this.loadingWorker || (this.loadingWorker = this.precacheWorker || new DecodeWorkerClient(this.getLoadingWorkerPoolSize(), this.assetList));
 
         this.loadingSectorCount++;
         this.sectorWorker.delete(sectorName);
@@ -926,7 +928,7 @@ export class DecodeWorkerClient {
     protected async precacheAssets(prepare: (worker: DecodeWorkerClient) => Promise<void>): Promise<void> {
         if (this.isTerminated) throw new Error(`Decode worker terminated.`);
 
-        const worker = this.precacheWorker || (this.precacheWorker = this.loadingWorker || new DecodeWorkerClient(this.getLoadingWorkerPoolSize()));
+        const worker = this.precacheWorker || (this.precacheWorker = this.loadingWorker || new DecodeWorkerClient(this.getLoadingWorkerPoolSize(), this.assetList));
         this.precacheCount++;
 
         try {
@@ -1123,6 +1125,9 @@ export class DecodeWorkerClient {
 
     protected onMessage(workerIndex: number, msg: WorkerToMainMessage_T) {
         switch (msg.type) {
+            case "readPart":
+                warmAfterRead(msg.address);
+                break;
             case "loadingProgress": {
                 const request = this.pending.get(msg.profile.requestId);
                 if (request) updateLoadingProfile(request.loadingId, msg.profile.started, msg.profile.active, msg.profile.steps, msg.profile.packages);

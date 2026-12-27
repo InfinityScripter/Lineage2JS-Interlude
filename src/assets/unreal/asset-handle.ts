@@ -1,5 +1,5 @@
 import type { ILazyAssetHandle, IReadyAssetHandle } from "@l2js/core";
-import fetchAsset, { getAssetFiles, getAssetFile, openAssetFile, openAssetReader, getRawAssetSourceId, getServedAssets, isServedAsset } from "../asset-source";
+import fetchAsset, { getAssetFiles, getAssetFile, openAssetFile, openAssetReader, getRawAssetSourceId, getServedAssets, isServedAsset, readsParts } from "../asset-source";
 import type { LoadSettings_T } from "@l2js/engine/contracts/config";
 import requestWebLock from "../web-lock";
 import { handleLocalCacheError, isFirefox, localCacheFull, supportsFileStorage } from "../../browser";
@@ -348,7 +348,9 @@ async function uncachedFetch(path: string): Promise<IReadyAssetHandle> {
     return new ReadAssetHandle(buffer);
 }
 
-function readsParts(): boolean { return !!getServedAssets().readParts && !getAssetFiles(); }
+let onPartRead: (address: string) => void;
+
+export function setPartReadHandler(handler: typeof onPartRead) { onPartRead = handler; }
 
 class PartsReader implements FileSystemSyncAccessHandle_T {
     protected readonly file: SharedFile;
@@ -361,7 +363,9 @@ class PartsReader implements FileSystemSyncAccessHandle_T {
     }
 
     public read(buffer: BufferSource, { at }: { at: number }): number {
-        const target = buffer as Uint8Array, bytes = new Uint8Array(this.file.slice(at, at + target.byteLength).readSync());
+        const target = buffer as Uint8Array, part = this.file.slice(at, at + target.byteLength);
+        onPartRead?.(part.address);
+        const bytes = new Uint8Array(part.readSync());
         target.set(bytes);
         return bytes.length;
     }
@@ -478,10 +482,19 @@ class FileAssetSource {
                     const prefix = new Uint8Array(this.buffer, nextOffset - this.offset);
                     bytes.set(prefix);
                     reused = prefix.length;
+                    if (reused === this.windowSize) {
+                        const next = cacheWindows.get(`${this.cachePrefix}${nextOffset + reused}`)?.buffer;
+                        if (next && next.byteLength >= size - reused) {
+                            bytes.set(new Uint8Array(next, 0, size - reused), reused);
+                            reused = size;
+                        }
+                    }
                 }
 
-                const count = this.file instanceof File ? bytes.length : this.file.read(bytes.subarray(reused), { at: nextOffset + reused });
-                if (count !== size - reused) throw new Error(`Short asset read at ${nextOffset + reused}.`);
+                if (reused < size) {
+                    const count = this.file instanceof File ? bytes.length : this.file.read(bytes.subarray(reused), { at: nextOffset + reused });
+                    if (count !== size - reused) throw new Error(`Short asset read at ${nextOffset + reused}.`);
+                }
 
                 if (this.key !== undefined)
                     for (let i = Math.max(reused, this.contentOffset - nextOffset); i < bytes.length; i++) bytes[i] ^= this.key;

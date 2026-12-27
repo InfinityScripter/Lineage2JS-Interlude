@@ -47,7 +47,7 @@ export class NWindowManager {
     }
 
     protected async loadFonts() {
-        await Promise.all([this.asset.loadCursors(), this.canvas.loadFonts(), this.asset.loadSound("InterfaceSound.click_01"), this.asset.loadSound("ItemSound.click_failed")]);
+        await Promise.all([this.asset.loadCursors(), this.canvas.loadFonts()]);
 
         document.documentElement.style.setProperty("--game-cursor", this.getCursor(0));
         this.isReady = true;

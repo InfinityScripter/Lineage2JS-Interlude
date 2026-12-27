@@ -2,6 +2,7 @@ import { preferences } from "../preferences";
 import { isTouchMode } from "../touch/touch-mode";
 import DecodeLibrary, { mergeLibraryScripts } from "@l2js/engine/decode-library";
 import loginServer from "../network/login-server";
+import { ENTRY_FOG_PRESET } from "../network/world-loading";
 import { setLoadingProgress, loadingTexts } from "../loading-progress";
 import { printLoadingProfile } from "../loading-profile";
 import decodeCursors from "./decoders/cursor-decoder";
@@ -30,7 +31,7 @@ import { AnimationClip, MathUtils, Matrix4, Vector3 } from "three";
 import type { SectorObject } from "../objects/zone-object";
 import UnScriptVM, { getProperty, type ScriptHost_T } from "../ue-script/vm";
 import ConfigCache from "../ue-script/config-cache";
-import { getAssetSourceId } from "./asset-source";
+import { getAssetSourceId, hasStreamedPack } from "./asset-source";
 import { allCharacterCreationRacesEnabled, characterCreationRaces } from "../build-settings";
 import PlayerController from "../objects/player-controller";
 import { IEngineComponent } from "../game/components";
@@ -323,7 +324,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     public getParent(): GameManager { return this.gameManager; }
     public getPendingAssetCount(): number { return this.decodeWorker.getPendingAssetCount() + this.pendingStaticMeshBuilds.length + this.pendingBuildSteps.length; }
 
-    public constructor(loadSettings: LoadSettings_T, assetList: AssetList_T) {
+    public constructor(loadSettings: LoadSettings_T, protected readonly assetList: AssetList_T) {
         this.loadSettings = loadSettings;
         this.decodeWorkerPoolSize = loadSettings.decodeWorkerPoolSize ?? 3;
         this.maxConcurrentDecodes = isTouchMode() ? 1 : 2;
@@ -351,7 +352,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     }
 
     public getAreaLoadProgress(renderManager: RenderManager, position: THREE.Vector3, fogPreset?: number) {
-        const progress = { total: 0, decoded: 0, built: 0, ready: 0, building: 0, failedCenter: null as string | null };
+        const progress = { total: 0, decoded: 0, built: 0, ready: 0, building: 0, failedCenter: null as string | null, blockedSector: null as string | null };
         const renderDistance = this.getRenderDistance(renderManager, fogPreset);
         const [sx, sy] = renderManager.getSectorId(position), ring = Math.ceil(renderDistance / SECTOR_WORLD_SIZE);
 
@@ -370,7 +371,10 @@ export class AssetManager implements IEngineComponent<GameManager> {
 
                 if (!sector) {
                     const id = `${x}_${y}`;
-                    if (isCenter && this.failedSectors.has(id) && !this.inFlightSectors.has(id)) progress.failedCenter = id;
+                    if (!this.inFlightSectors.has(id)) {
+                        if (this.decodeWorker.isDead()) progress.blockedSector = id;
+                        else if (isCenter && this.failedSectors.has(id)) progress.failedCenter = id;
+                    }
                     continue;
                 }
                 progress.decoded++;
@@ -447,7 +451,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
         return { login: loginUrl, select: selectUrl, camera: JSON.parse(new TextDecoder().decode(await camera.arrayBuffer())) };
     }
 
-    protected createDecodeWorker(): DecodeWorkerClient { return new DecodeWorkerClient(this.decodeWorkerPoolSize); }
+    protected createDecodeWorker(): DecodeWorkerClient { return new DecodeWorkerClient(this.decodeWorkerPoolSize, this.assetList); }
 
     protected applyClientConfig(clientConfig: ClientConfig_T, charGroups: ICharacterGroup[]): void {
         this.userConfig = clientConfig.userConfig;
@@ -557,7 +561,8 @@ export class AssetManager implements IEngineComponent<GameManager> {
         ]);
         updateProgress(progress);
 
-        if (isLogin && isTouchMode()) this.lobbyPictures = await this.loadLobbyPictures();
+        const fastLobby = hasStreamedPack() && new URLSearchParams(location.search).get("lobby3d") !== "1";
+        if (isLogin && (isTouchMode() || fastLobby)) this.lobbyPictures = await this.loadLobbyPictures();
         if (isLogin && !this.lobbyPictures) {
             this.startupLevelLibrary = this.decodeWorker.decodeSector("lobby", this.loadSettings, true);
             // Surface an early lobby decode failure while the other startup loads are pending.
@@ -677,6 +682,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     }
 
     public async loadCursors() {
+        if (isTouchMode()) return;
         if (!this.cursorLoad) this.cursorLoad = this.decodeCursors();
         await this.cursorLoad;
     }
@@ -689,6 +695,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     }
 
     public getCursor(index: number) {
+        if (!this.cursorLoad && isTouchMode()) return "default";
         if (!this.arrCursors[index]) throw new Error(`Cursor ${index} is not loaded.`);
         return this.arrCursors[index];
     }
@@ -865,7 +872,8 @@ export class AssetManager implements IEngineComponent<GameManager> {
         const library = await this.getCharacterLibrary(charIndex, faceVariant, hairVariant, hairColour, armor, equipment, !deferSoundsAndEffects);
         await this.applyCharacter(renderManager, library, actor, charIndex, request);
         if (!library.pawnSounds && this.pawnLibraries.get(actor) === library)
-            void this.loadCharacterSoundsAndEffects(library, charIndex, armor, equipment, actor);
+            void this.loadCharacterSoundsAndEffects(library, charIndex, armor, equipment, actor)
+                .catch(error => console.warn("Character preview sounds and effects failed", error));
 
         renderManager.needsUpdate = true;
     }
@@ -902,8 +910,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
         ]);
 
         // On a cache miss the full bundle includes every outfit of this body type.
-        // Phones only need the worn parts. Their sounds and effects are loaded below.
-        const fullBundle = includeSoundsAndEffects && !isTouchMode();
+        const fullBundle = includeSoundsAndEffects && !isTouchMode() && !hasStreamedPack();
         const library = copyPawnLibrary(await loadCachedLibrary(this.cacheCharacterLibraries, key, () => this.decodeWorker.decodeCharacter(this.loadSettings, charIndex, faceVariant, hairVariant, hairColour, armor, equipment, fullBundle)));
         if (includeSoundsAndEffects && !library.pawnSounds) await this.loadCharacterSoundsAndEffects(library, charIndex, armor, equipment);
         return library;
@@ -1314,7 +1321,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     public precacheNpcBundle(packageName: string): Promise<void> { return this.decodeWorker.precacheNpcBundle(this.loadSettings, packageName); }
 
     public precacheCharacters(): Promise<void> {
-        if (isTouchMode()) return Promise.resolve(); // a phone has no memory for heroes that nobody looks at
+        if (isTouchMode() || hasStreamedPack()) return Promise.resolve();
 
         if (!this.characterPrecache) this.characterPrecache = this.precacheCharacterAssets();
 
@@ -1777,7 +1784,8 @@ export class AssetManager implements IEngineComponent<GameManager> {
             for (const map of this.l2SeamlessMaps)
                 if (map !== originIdx && this.hasSector(map) && !loadedSectorIds.has(map)) sectorsToLoad.push(map);
 
-            const ring = Math.ceil(renderDistance / SECTOR_WORLD_SIZE);
+            const loadDistance = isWorldLoading && !teleportPosition ? this.getRenderDistance(renderManager, ENTRY_FOG_PRESET) : renderDistance;
+            const ring = Math.ceil(loadDistance / SECTOR_WORLD_SIZE);
             const [psx, psy] = renderManager.getSectorId(tmpPrefetchPosition);
             const neighbours: { idx: string, dist: number, prefetchDist: number }[] = [];
 
@@ -1793,7 +1801,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
                     const dist = sectorDistance(cameraPosition, x, y);
                     const prefetchDist = sectorDistance(tmpPrefetchPosition, x, y);
 
-                    if (dist <= renderDistance || prefetchDist <= renderDistance)
+                    if (dist <= loadDistance || prefetchDist <= loadDistance)
                         neighbours.push({ idx: levelIdx, dist, prefetchDist });
                 }
             }

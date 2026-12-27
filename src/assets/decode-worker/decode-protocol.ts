@@ -5,6 +5,7 @@ import type { ICharacterArmorSelection, ICharacterGroup, INpcDefinition, NpcSkil
 
 import type { TrueFont_T } from "../unreal/conf-files/un-conf-ttfont-info";
 import type { AssetFiles_T, ServedAssets_T } from "../asset-source";
+import type { AssetList_T } from "../asset-manager";
 
 export type ForgetSharedTexturesMessage_T = { type: "forgetSharedTextures"; keys: string[] };
 export type ForgetSharedSoundsMessage_T = { type: "forgetSharedSounds"; keys: string[] };
@@ -20,7 +21,7 @@ export function getSharedScriptKey(group: keyof ConfirmSharedScriptMessage_T["ke
     return id;
 }
 
-export type InitMessage_T = { type: "init"; assetFiles: AssetFiles_T; servedAssets: ServedAssets_T; isETC2: boolean; };
+export type InitMessage_T = { type: "init"; assetList?: AssetList_T; assetFiles: AssetFiles_T; servedAssets: ServedAssets_T; isETC2: boolean; };
 
 export type DecodeMessage_T = {
     type: "decode";
@@ -219,6 +220,7 @@ export type L2TextDecodedMessage_T = { type: "l2TextDecoded"; requestId: number;
 export type MemoryStatsDecodedMessage_T = { type: "memoryStatsDecoded"; requestId: number; stats: WorkerMemoryStats_T; };
 
 export type WorkerToMainMessage_T =
+    | { type: "readPart"; address: string }
     | SectorPackagesReadyMessage_T
     | LoadingProgressMessage_T
     | SectorPackagesListedMessage_T

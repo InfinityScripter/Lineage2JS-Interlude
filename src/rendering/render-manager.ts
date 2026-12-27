@@ -2274,6 +2274,9 @@ export class RenderManager implements IEngineComponent<GameManager> {
     public onEngineTick(currentTime: number, deltaTime: number): void {
         if (!this.isRenderingFrame || document.hidden) return;
 
+        const network = this.manGame.getComponent("network");
+        if (network.isWorldLoading() && !network.isInWorld()) return;
+
         this.renderer.info.reset();
         this.postProcessPending = false;
         const sunFlareDistance = this.manGame.getComponent("asset").userConfig.clippingRange.staticMesh * CLIPPING_RANGE_SCALE;

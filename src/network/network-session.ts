@@ -100,7 +100,7 @@ export class NetworkSession {
         setLoadingProgress(0.9, loadingTexts.loginLighting(), true);
         while (render.getLevel() && !render.isSectorWarm(render.getLevel())) await new Promise(resolve => setTimeout(resolve, 50));
         this.network.ui.showLogin();
-        if (firstLogin) void asset.precacheCharacters();
+        if (firstLogin) void asset.precacheCharacters().catch(error => console.warn("Character precache failed", error));
     }
 
     public enteredWorld() {
@@ -452,7 +452,7 @@ export class NetworkSession {
         render.player.teleportTo(setVector(new Vector3(), selected), true);
         this.network.getParent().getComponent("input").resetFollowCamera();
 
-        if (isTouchMode()) void warmParts(render.getSectorId(render.player.position).join("_"));
+        void warmParts(render.getSectorId(render.player.position).join("_"));
         void this.waitForWorld(this.network.actors.enterWorld(entry));
     }
 

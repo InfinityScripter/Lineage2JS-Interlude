@@ -4,6 +4,7 @@ import { refreshSoundBlobUris } from "../sound-uris";
 import { DDSConstants } from "../unreal/dds/dds-constants";
 import type { APackage, UClass } from "@l2js/core";
 import AssetLoader from "../asset-loader";
+import type { AssetList_T } from "../asset-manager";
 import { getEnchantTier } from "../../game/enchant-tiers";
 import UConfigEnv from "@l2js/engine/conf-files/un-conf-env";
 import { ETextureFormat } from "@l2js/engine/un-tex-format";
@@ -577,8 +578,8 @@ export class DecodeEngine {
         this.hasSweptCache = true;
     }
 
-    public async initialize(): Promise<void> {
-        const assetList = await (await fetchAsset("asset-list.json")).json();
+    public async initialize(assetList?: AssetList_T): Promise<void> {
+        assetList ??= await (await fetchAsset("asset-list.json")).json();
 
         for (const path of assetList.unsupported) {
             if (path.toLowerCase().endsWith(".int")) this.localizationFiles.set(path.toLowerCase(), path);

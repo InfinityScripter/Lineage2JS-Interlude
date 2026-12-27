@@ -2,6 +2,7 @@ import type AssetManager from "../assets/asset-manager";
 import type RenderManager from "../rendering/render-manager";
 import { setLoadingProgress, loadingTexts } from "../loading-progress";
 
+export const ENTRY_FOG_PRESET = 1;
 const SECTOR_RETRIES = 3; // A short network loss must not throw the player out of the world.
 const DESTINATION_RETRY_MS = 50_000;
 
@@ -11,6 +12,7 @@ export async function waitForAreaLoad(asset: AssetManager, render: RenderManager
     while (isActive()) {
         const progress = asset.getAreaLoadProgress(render, render.player.position, fogPreset);
 
+        if (progress.blockedSector) throw new Error(`The map worker stopped while loading sector '${progress.blockedSector}'. Reload the page.`);
         if (progress.failedCenter) {
             if (++failures <= SECTOR_RETRIES) {
                 await new Promise(resolve => setTimeout(resolve, 1000 * failures));

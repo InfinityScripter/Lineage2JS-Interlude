@@ -94,6 +94,7 @@ function createAssetList(index: Map<string, AssetEntry_T>) {
 }
 
 export function getAssetFiles() { return assetFiles; }
+export function readsParts(): boolean { return !!servedAssets.readParts && !assetFiles; }
 export function getAssetFile(path: string) { return isServedAsset(path) ? null : assetIndex?.get(path.replace(/^\/?assets\//, "").toLowerCase())?.file ?? null; }
 export function setAssetFileProvider(open: (path: string) => Promise<File | null>) { openExternalAssetFile = open; }
 export function openAssetFile(path: string) { return assetFiles || !openExternalAssetFile ? null : openExternalAssetFile(path); }
@@ -101,6 +102,7 @@ export async function openAssetReader(path: string) { return isServedAsset(path)
 export function getRawAssetSourceId() { return assetFiles ? assetSourceId : getAssetSourceId(); }
 export function getAssetSourceId() { return servedAssets.version ? `${assetSourceId}-${servedAssets.version}` : assetSourceId; }
 export function getServedAssets() { return servedAssets; }
+export function hasStreamedPack(): boolean { return readsParts() && !!servedAssets.parts; }
 export function setAssetParts(enabled: boolean) { servedAssets.readParts = enabled; } // the page server can send parts of client files, no need to copy whole ones
 export function setServedAssets(assets: ServedAssets_T) {
     if (!assets || typeof assets.version !== "string" || !assets.files || typeof assets.files !== "object" || Array.isArray(assets.files))

@@ -1,8 +1,8 @@
 import DecodeEngine from "./decode-engine";
-import { initializeFileStorage } from "../../browser";
+import { initializeFileStorage, isWebKit } from "../../browser";
 import type { MainToWorkerMessage_T, WorkerToMainMessage_T } from "./decode-protocol";
-import { selectAssetFiles, setServedAssets } from "../asset-source";
-import { withAssetSources, releaseAssetSources } from "../unreal/asset-handle";
+import { selectAssetFiles, setServedAssets, hasStreamedPack } from "../asset-source";
+import { withAssetSources, releaseAssetSources, setPartReadHandler } from "../unreal/asset-handle";
 import { setLoadingStepHandler, type LoadingPackage_T, type LoadingStep_T } from "../../loading-profile";
 import { serializeLibraryBuffer, transcodeLibraryTextures } from "./library-serializer";
 import { getTranscodedLength, transcodeDDSToETC2 } from "../dds/etc-transcode";
@@ -104,7 +104,10 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
                 setServedAssets(msg.servedAssets);
                 if (msg.assetFiles) await selectAssetFiles(msg.assetFiles);
 
-                await engine.initialize();
+                if (!isWebKit && hasStreamedPack())
+                    setPartReadHandler(address => post({ type: "readPart", address }));
+
+                await engine.initialize(msg.assetList);
                 post({ type: "ready" });
             } catch (e) {
                 console.error("[decode-worker] initialization failed:", e);
