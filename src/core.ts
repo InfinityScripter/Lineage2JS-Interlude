@@ -422,8 +422,8 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
 
     if (login) {
         await login;
-        // The model inspector loads every race. The phone lobby requests only the chosen hero.
-        if (interactive && !mobile) await uiManager.addCharacterControls();
+        // The model inspector loads every race. Defer it until the debug drawer is opened.
+        if (interactive && !mobile) uiManager.deferCharacterControls();
         void engine.getComponent("gui").initializePlugins();
     }
     return renderManager;

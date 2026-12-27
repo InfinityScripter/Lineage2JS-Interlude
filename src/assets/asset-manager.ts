@@ -1675,7 +1675,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     }
 
     protected processPendingBuilds(renderManager: RenderManager, cameraPosition: THREE.Vector3) {
-        const deadline = performance.now() + (this.gameManager.getComponent("network").isWorldLoading() ? 8 : this.gameManager.getBackgroundBudget());
+        const deadline = performance.now() + (this.gameManager.getComponent("network").isWorldLoading() ? (isTouchMode() ? 12 : 24) : this.gameManager.getBackgroundBudget());
 
         this.processPendingBuildSteps(deadline);
         if (this.pendingBuildSteps.length > 0 || performance.now() >= deadline) return;

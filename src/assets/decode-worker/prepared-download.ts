@@ -75,9 +75,15 @@ export async function receivePrepared<T>(
     }
 }
 
+const verifiedParts = new Set<string>();
+
 async function verified(file: Blob, hash: string): Promise<boolean> {
+    const key = file instanceof File ? `${hash}:${file.size}:${file.lastModified}` : null;
+    if (key && verifiedParts.has(key)) return true;
     const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("") === hash;
+    const ok = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("") === hash;
+    if (ok && key) verifiedParts.add(key);
+    return ok;
 }
 
 export async function readPreparedPart(part: PreparedPart_T, settings: LoadSettings_T, options: TransferOptions_T = {}): Promise<Blob> {

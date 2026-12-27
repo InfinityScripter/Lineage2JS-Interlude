@@ -107,7 +107,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
     }
 
     public showLogin(url: string) { return this.session.showLogin(url); }
-    public connectLogin(account: string, password: string) { return this.session.connectLogin(account, password); }
+    public connectLogin(account: string, password: string, enterOnlyWorld = false) { return this.session.connectLogin(account, password, null, enterOnlyWorld); }
     public cancelLogin() { return this.session.cancelLogin(); }
     public connectGame(serverId: number) { return this.session.connectGame(serverId); }
     public relogin() { return this.session.relogin(); }

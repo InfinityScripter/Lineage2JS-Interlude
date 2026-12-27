@@ -344,6 +344,15 @@ export class LitActorMesh extends GameMesh {
         this.lastEnvVersion = -1;
     }
 
+    public releaseLighting(): void {
+        this.cancelPendingLighting();
+        this.vertexLighting?.dispose();
+        this.vertexLighting = undefined;
+        this.lightSets = undefined;
+        this.pendingLightSets = undefined;
+        this.staticLightingCache = undefined;
+    }
+
     public lightingGate: boolean = true; // set false by RenderManager while a sector's higher-priority tiers are still loading
 
     protected lightSets?: LightSets_T;

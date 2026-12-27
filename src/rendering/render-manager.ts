@@ -402,7 +402,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
         this.worldVisibility = new WorldVisibilityComponent(this.renderer, this.meshBounds);
         this.sectorWarmup = new SectorWarmupComponent(this.renderer, this.scene, this.camera, this.particleBatcher, this.projectors, {
             applyShaderSwitches: material => this.applyShaderSwitches(material),
-            getBudget: () => this.manGame.getComponent("network").isWorldLoading() ? 8 : this.manGame.getBackgroundBudget(),
+            getBudget: () => this.manGame.getComponent("network").isWorldLoading() ? (isTouchMode() ? 12 : 24) : this.manGame.getBackgroundBudget(),
             releaseEmitters: sector => this.getPhysicsManager().setEmitterWarmupGate(sector, true),
             onSectorReady: sector => this.worldVisibility.addSector(sector)
         });
@@ -2014,7 +2014,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
     public onBeforeEngineTick(currentTime: number, deltaTime: number): void {
         const tickTime = performance.now(), inWorld = this.manGame.getComponent("network").isInWorld();
         this.updateLevelTime(deltaTime);
-        this.projectors.updateFrameRate(tickTime, inWorld);
+        this.projectors.updateFrameRate(tickTime, inWorld && !this.manGame.isWorldLoading());
         for (const [visual, { effects }] of this.retainedSkillVisuals) {
             visual.update(currentTime);
             if (visual.hasActiveEffects() || effects.some(effect => effect.parent && (effect as Object3D & IObject).findComponent("nProjectile"))) continue;
@@ -2542,6 +2542,8 @@ export class RenderManager implements IEngineComponent<GameManager> {
             if ("cancelPendingLighting" in object) (object as any).cancelPendingLighting();
         });
         this.worldVisibility.removeSector(sector);
+        this.terrainDecorationBatcher.removeSector(sector);
+        this.neighborVisibilitySectors.length = 0;
         this.pawnLightingStates = new WeakMap();
 
         for (let i = this.arrL2EventActors.length - 1; i >= 0; i--)
@@ -2614,8 +2616,26 @@ export class RenderManager implements IEngineComponent<GameManager> {
             }
         }
 
+        const nodes: Object3D[] = [];
+        sector.traverse(object => {
+            if ("releaseLighting" in object) (object as any).releaseLighting();
+            object.onBeforeRender = object.onAfterRender = Object3D.prototype.onBeforeRender;
+            if (object !== sector) nodes.push(object);
+        });
         releaseSectorResources(sector);
         sector.releaseLevelActors();
+        for (const node of nodes) {
+            node.children.length = 0;
+            node.parent = null;
+        }
+        sector.children.length = 0;
+        sector.decodeLibrary = null;
+        sector.staticMeshGroup = null;
+        sector.bspGroup = null;
+        sector.zones = null;
+        sector.lightList.length = 0;
+        sector.celestials.length = 0;
+        sector.lensFlares.length = 0;
     }
 
     public setPawnCullingCamera(enabled: boolean): void {

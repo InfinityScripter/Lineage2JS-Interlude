@@ -186,7 +186,7 @@ export class NetworkSession {
         this.network.ui.showMessage(this.getLoginErrorMessage(error));
     }
 
-    public async connectLogin(account: string, password: string, target: ReturnTarget = null) {
+    public async connectLogin(account: string, password: string, target: ReturnTarget = null, enterOnlyWorld = false) {
         if (this.game?.isPlayingReplay()) throw new Error(`Cannot log in during replay playback.`);
         if (!target) this.clearReturn();
         this.gmTransfer = null;
@@ -211,7 +211,10 @@ export class NetworkSession {
                     if (Date.now() >= target.expires) return this.cancelLogin();
                     if (servers.some(server => server.id === target.server && server.isUp)) return this.connectGame(target.server);
                     this.clearReturn();
-                } else if (isTouchMode() && servers.length === 1 && servers[0].isUp) return this.connectGame(servers[0].id);
+                } else if (enterOnlyWorld || isTouchMode()) {
+                    const choices = enterOnlyWorld ? servers.filter(server => server.isUp) : servers;
+                    if (choices.length === 1 && choices[0].isUp) return this.connectGame(choices[0].id);
+                }
                 window.clearTimeout(this.loginTimer);
                 this.network.ui.showServers(servers, login.lastServerId);
                 void login.pingServers((serverId, ping) => this.network.ui.setServerPing(serverId, ping));

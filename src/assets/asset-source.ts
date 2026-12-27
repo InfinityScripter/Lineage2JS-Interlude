@@ -165,6 +165,12 @@ export function isServedAssetFallback(path: string) {
     return servedFallbacks.has(key) && !!getServedPath(key);
 }
 
+export function clearAssetFiles() {
+    assetFiles = null;
+    assetIndex = null;
+    assetSourceId = "http";
+}
+
 export async function selectAssetFiles(files: AssetFiles_T): Promise<void> {
     const index = await buildIndex(files);
     const missing = ["system/core.u", "system/engine.u"].filter(path => !index.has(path) && !servedAssets.files[path]);

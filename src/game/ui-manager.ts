@@ -67,6 +67,8 @@ export class UIManager implements IEngineComponent<GameManager> {
     protected characterArmor: ICharacterArmorSelection = { chest: 0, legs: 0, gloves: 0, boots: 0 };
     protected spawnedNpc: BaseActor = null;
     protected npcSpawnRequest = 0;
+    protected characterControlsDeferred = false;
+    protected characterControlsLoad: Promise<void> = null;
 
     public constructor() {
         this.debugView.className = "debug-view";
@@ -265,11 +267,27 @@ export class UIManager implements IEngineComponent<GameManager> {
     public isInspecting(): boolean { return !this.debugView.hidden && this.activeTab === "inspect"; }
     public inspect(clientX: number, clientY: number): void { this.inspector.pick(clientX, clientY); }
 
+    public deferCharacterControls(): void {
+        this.characterControlsDeferred = true;
+        if (!this.debugView.hidden) this.loadDeferredCharacterControls();
+    }
+
+    protected loadDeferredCharacterControls(): void {
+        if (!this.characterControlsDeferred || this.characterControlsLoad) return;
+        this.characterControlsLoad = this.addCharacterControls().then(() => {
+            this.characterControlsDeferred = false;
+        }, error => {
+            this.characterControlsLoad = null;
+            console.warn("Failed to load character debug controls", error);
+        });
+    }
+
     public toggleDebugView(): void {
         if (loginServer && !this.debugView.hidden) this.manGame.getComponent("input").setFreeCamera(false);
         this.updateDebugControls();
         if (!this.debugView.hidden) this.selectDebugTab("controls");
         this.debugView.hidden = !this.debugView.hidden;
+        if (!this.debugView.hidden) this.loadDeferredCharacterControls();
     }
 
     protected addDebugTab(key: DebugTab, label: string, tabs: HTMLElement, content: HTMLElement): void {
@@ -427,7 +445,10 @@ export class UIManager implements IEngineComponent<GameManager> {
         summary.textContent = title;
         section.appendChild(summary);
         this.debugTabs.get(tab)!.panel.appendChild(section);
-        if (standalone) this.standaloneSections.push(section);
+        if (standalone) {
+            section.hidden = !!loginServer;
+            this.standaloneSections.push(section);
+        }
         return section;
     }
 
@@ -573,6 +594,7 @@ export class UIManager implements IEngineComponent<GameManager> {
         const physics = this.manGame.getComponent("physics");
         const render = this.manGame.getComponent("render");
         const groups = await asset.getCharGroups();
+        this.characterControlsDeferred = false;
         const section = this.addSection("Character", false, "controls", true);
         const groupOptions: Record<string, number> = {};
         for (const group of groups) groupOptions[group.name] = group.index;
@@ -613,7 +635,9 @@ export class UIManager implements IEngineComponent<GameManager> {
             }
         };
         const buildVariantControls = (): void => {
-            const group = groups[this.characterGroup];
+            const group = groups.find(item => item.index === this.characterGroup) || groups[0];
+            if (!group) return;
+            this.characterGroup = group.index;
             variants.innerHTML = "";
             this.characterFace = Math.min(this.characterFace, group.faceVariants - 1);
             this.characterHair = group.hairStyles.includes(this.characterHair) ? this.characterHair : group.hairStyles[0];

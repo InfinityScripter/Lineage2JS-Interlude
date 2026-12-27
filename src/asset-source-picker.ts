@@ -1,7 +1,8 @@
 import { clientDownloadUrl } from "./build-settings";
 import { initializeFileStorage } from "./browser";
+import { isTouchMode } from "./touch/touch-mode";
 import { prepareClientPack, readClientPack } from "./assets/client-pack";
-import fetchAsset, { findCabinetHeader, findInstallCore, getAssetFiles, getServedAssets, selectAssetFiles, setServedAssets, type AssetFiles_T } from "./assets/asset-source";
+import fetchAsset, { clearAssetFiles, findCabinetHeader, findInstallCore, getAssetFiles, getServedAssets, selectAssetFiles, setServedAssets, type AssetFiles_T } from "./assets/asset-source";
 import DecodeWorkerClient from "./assets/decode-worker/decode-worker-client";
 import decodeIcon from "./assets/decoders/icon-decoder";
 import type { HTMLViewportElement_T } from "./rendering/render-manager";
@@ -141,7 +142,7 @@ async function importSystem({ handle, files, path, core, paths }: SystemImport_T
     await saveDirectory(handle, { path, coreSize: core.size, coreModified: core.lastModified, files: system });
 }
 
-async function validateAssetFiles(files: AssetFiles_T): Promise<void> {
+async function validateAssetFiles(files: AssetFiles_T, fromPack = false): Promise<void> {
     await selectAssetFiles(files);
 
     const worker = new DecodeWorkerClient();
@@ -149,6 +150,8 @@ async function validateAssetFiles(files: AssetFiles_T): Promise<void> {
     try {
         await worker.ready;
         await updateAssetIcon();
+        const served = getServedAssets();
+        if (!fromPack && served.parts && !Object.keys(served.files).length) setServedAssets({ files: {}, version: "" });
     } finally {
         worker.terminate();
     }
@@ -162,15 +165,16 @@ export async function pickAssetSource(): Promise<void> {
     else if (servedResponse.status !== 404) throw new Error(`served-assets.json: ${servedResponse.statusText}`);
 
     const url = new URL(location.href);
-    if (!url.searchParams.has("diskAssets")) {
-        if (document.documentElement.hasAttribute("data-pack-ready")) {
+    const automatic = !url.searchParams.has("diskAssets");
+    const hosted = automatic && document.documentElement.hasAttribute("data-pack-ready");
+    if (automatic) {
+        if (hosted) {
             // The page server already checked the pack. Never fall back to whole downloads or a folder prompt here.
             const { readParts, parts, files, version } = getServedAssets();
             if (!servedResponse.ok || !version || !readParts || !parts?.sizes["system/core.u"] || !parts.sizes["system/engine.u"] || Object.keys(files).length)
                 throw new Error("Invalid hosted game pack manifest.");
-            return;
-        }
-        if ((await fetch("asset-list.json", { method: "HEAD" })).ok) {
+            if (url.searchParams.has("serverAssets") || isTouchMode()) return;
+        } else if ((await fetch("asset-list.json", { method: "HEAD" })).ok) {
             await updateAssetIcon();
             return;
         }
@@ -201,6 +205,11 @@ export async function pickAssetSource(): Promise<void> {
             if (stored) storedError = `Could not load game files from '${stored.name}': ${(e as Error).message}\nChoose another Lineage II client or installer folder.`;
             else console.warn("Could not read the previous folder. Choose game files again.", e);
         }
+    }
+
+    if (hosted && !refresh) {
+        clearAssetFiles();
+        return;
     }
 
     const viewport = document.querySelector("viewport") as HTMLViewportElement_T;
@@ -309,7 +318,7 @@ export async function pickAssetSource(): Promise<void> {
             pack.click();
         };
         pack.onchange = () => {
-            if (pack.files.length) void select(async () => validateAssetFiles(await readClientPack(pack.files[0])));
+            if (pack.files.length) void select(async () => validateAssetFiles(await readClientPack(pack.files[0]), true));
         };
         viewport.querySelector<HTMLButtonElement>(".prepare-pack").onclick = () => {
             folder.value = "";
