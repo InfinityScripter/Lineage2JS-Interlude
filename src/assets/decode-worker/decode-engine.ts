@@ -18,6 +18,7 @@ import prepareLibraryForTransfer from "./collect-transferables";
 import * as DecodeCache from "./decode-cache";
 import { serializeLibrary, serializeLibraryBuffer, openLibraryFile, hydrateLibraryFile, getLibraryChunkBlob, type SeekableLibrary_T } from "./library-serializer";
 import { packCharacterAnimations } from "./character-animations";
+import { loadCharacterModel, replaceCharacterParts } from "./character-models";
 import type { DecodeCharacterMessage_T } from "./decode-protocol";
 import { dumpObjectClass, dumpObjectScriptProperties } from "@l2js/engine/script-dump-loader";
 import { ItemConsumeType_T, ItemEtcType_T, ItemArmorType_T, CrystalGrade_T, getSharedScriptKey, type GameStrings_T, type WorldGuide_T, type SkillInfo_T, type ItemInfo_T, type MatineeScene_T, type MatineeAction_T, type UITexture_T, type PlayerSkillInfo_T, type PrecacheResult_T, type WorkerMemoryStats_T, type ClientConfig_T, type ConfirmSharedScriptMessage_T } from "./decode-protocol";
@@ -3365,7 +3366,9 @@ export class DecodeEngine {
 
     public async decodeCharacterBinary({ settings, charIndex, faceVariant, hairVariant, hairColour, armor, includeAnimations, equipment, includeSoundsAndEffects, compactAnimations }: DecodeCharacterMessage_T): Promise<ArrayBuffer> {
         this.setLoadSettings(settings);
+        const model = loadCharacterModel(settings, charIndex); // downloads while the client's parts are decoded
         const library = await this.decodeCharacter(settings, charIndex, faceVariant, hairVariant, hairColour, armor, includeAnimations, equipment, includeSoundsAndEffects);
+        await replaceCharacterParts(library, model);
         if (compactAnimations && includeAnimations && library.pawnActors[0]?.animationSet?.startsWith("character_"))
             library.pawnActors[0] = packCharacterAnimations(library.pawnActors[0]);
         return this.serializeTransfer(library);
