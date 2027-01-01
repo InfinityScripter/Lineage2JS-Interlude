@@ -1,4 +1,4 @@
-import { ItemConsumeType_T } from "../assets/decode-worker/decode-protocol";
+import { CrystalGrade_T, ItemConsumeType_T, ItemEtcType_T, type ItemInfo_T, ItemWeaponType_T } from "../assets/decode-worker/decode-protocol";
 import { ItemTooltipContext_T } from "./nc-inventory-wnd";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import NDomLayer, { NDOM_SCROLL_TEXTURES, type NDomButton_T, type NDomScrollPane_T } from "./ndom";
@@ -8,6 +8,9 @@ import { SKIN_SLOTS } from "./skin-textures";
 import SysString_T from "./sys-string";
 import NCItemSearch from "./nc-item-search";
 import NWindowStyle from "./nwindow-style";
+import { isTouchMode } from "../touch/touch-mode";
+import { useRussian } from "../preferences";
+import { createEnchantLabel, isEnchanted } from "./enchant-label";
 
 const TEX_BACK = "L2UI_CH3.StoreWnd.Store1_back";
 const TEX_SELECTED = "L2UI.NWindow.item_click";
@@ -51,6 +54,15 @@ export class NCShopWnd {
     protected drag: ShopDrag_T = null;
     protected generation = 0;
     protected readonly search: NCItemSearch;
+    private readonly ru = useRussian();
+    private readonly receipt: HTMLElement;
+    private readonly selection = document.createElement("div");
+    private readonly move = document.createElement("button");
+    private readonly back = document.createElement("button");
+    private readonly basket = document.createElement("div");
+    private readonly balance = document.createElement("div");
+    private weapon: ItemInfo_T;
+    private receiptSide = 0;
 
     public constructor(protected readonly layer: NDomLayer, protected readonly isPreview = false) {
         this.element = layer.createWindow(0, 0, 256, 401);
@@ -67,6 +79,10 @@ export class NCShopWnd {
         layer.text(this.element, adena, NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 156 - layer.measureText(adena), 350);
         this.total = layer.text(this.element, "", NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 247, 331);
         this.money = layer.text(this.element, "", NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 247, 350);
+        for (const amount of [this.total, this.money]) {
+            amount.style.pointerEvents = "auto";
+            layer.tooltip(this.element, amount, () => layer.getManager().getAdenaText(Number(amount.dataset.value)));
+        }
         [48, 215].forEach((y, side) => {
             const rows = side ? 3 : 4;
             const list = layer.scrollPane(this.element, 9, y, 239, rows * 35 - 1, 35);
@@ -94,11 +110,12 @@ export class NCShopWnd {
                 const index = this.getItemIndex(side, event), item = this.items[side][index];
 
                 this.pressed[side] = index;
+                if (this.receipt && !this.isSell) this.showSelection(side);
                 this.heldSide = side;
-                if (event.detail > 0 && event.detail % 2 === 0) {
+                if (event.detail > 0 && event.detail % 2 === 0 && item && item === this.selected[side]) {
                     this.doubleClicked[side] = true;
                     this.endDrag();
-                    if (item && this.onMove) this.onMove(side, item, true, false);
+                    if (this.onMove) this.onMove(side, item, true, false);
                     return;
                 }
                 this.hoveredIndices[side] = index;
@@ -126,6 +143,22 @@ export class NCShopWnd {
             if (this.onConfirm) this.onConfirm(this.isSell, this.items[1]);
         });
         this.cancelButton = layer.button(this.element, 131, 372, 76, 23, TEX_BUTTON, TEX_BUTTON_DOWN, null, layer.getManager().getSysString(SysString_T.Cancel), () => this.setVisible(false));
+        if (new.target === NCShopWnd && !isPreview && isTouchMode()) {
+            this.receipt = document.createElement("aside");
+            this.receipt.className = "shop-receipt";
+            const actions = document.createElement("div");
+            actions.className = "shop-actions";
+            actions.addEventListener("mousedown", event => event.preventDefault());
+            this.move.type = this.back.type = "button";
+            this.back.textContent = this.ru ? "К подбору" : "Back";
+            actions.append(this.back, this.move);
+            this.basket.className = "shop-basket";
+            this.balance.setAttribute("aria-live", "polite");
+            this.receipt.append(this.selection, actions, this.basket, this.balance);
+            this.element.insertBefore(this.receipt, this.okButton);
+            this.okButton.classList.add("shop-action");
+            this.cancelButton.classList.add("shop-action");
+        }
         window.addEventListener("mousemove", event => {
             if (!(event.buttons & 1)) this.heldSide = -1;
             if (this.heldSide >= 0 && document.activeElement === this.lists[this.heldSide]) this.hoveredIndices[this.heldSide] = this.getItemIndex(this.heldSide, event);
@@ -152,10 +185,17 @@ export class NCShopWnd {
         this.search = new NCItemSearch(layer, this.element, [this.lists[0]], () => {
             this.endDrag();
             this.pressed.fill(-1);
+            this.selected.forEach((item, side) => {
+                if (!item) return;
+                this.selected[side] = null;
+                this.paintSelection(side);
+            });
+            if (this.receipt && !this.isSell) this.showSelection(0);
             this.hoveredIndices.fill(-1);
             this.heldSide = this.hoveredSide = this.hoveredIndex = -1;
             if (this.onHideTooltip) this.onHideTooltip();
         });
+        layer.place(this.search.button, 124, 20, 67, 28);
     }
 
     public placeOnScreen(_width: number, height: number) { this.layer.place(this.element, 0, Math.trunc(height * 0.5 - 252)); }
@@ -190,6 +230,16 @@ export class NCShopWnd {
         this.setVisible(false);
         this.setVisible(true);
         this.isSell = isSell;
+        if (this.receipt) {
+            this.receipt.hidden = isSell;
+            for (const list of this.lists) list.classList.toggle("touch-shop-grid", !isSell);
+            this.element.style.width = isSell ? "256px" : "500px";
+            this.okButton.setLabel(isSell ? this.layer.getManager().getSysString(SysString_T.OK) : this.ru ? "Купить" : "Buy");
+            this.layer.place(this.okButton, isSell ? 51 : 281, isSell ? 372 : 358);
+            this.layer.place(this.cancelButton, isSell ? 131 : 399, isSell ? 372 : 358);
+            this.cancelButton.setLabel(isSell ? this.layer.getManager().getSysString(SysString_T.Cancel) : this.ru ? "Отмена" : "Cancel");
+            this.okButton.setEnabled(true);
+        }
         this.items = [items.slice(0, this.capacity).map(item => ({ ...item })), selectedItems.slice(0, this.capacity).map(item => ({ ...item }))];
         const strings = this.layer.getManager();
 
@@ -241,6 +291,7 @@ export class NCShopWnd {
         if (item && this.onMove) this.onMove(side, item, false, false);
     }
     protected getLabelIds() { return this.isPreview ? [SysString_T.TryOnList, SysString_T.SelectionList, SysString_T.Cost] : [this.isSell ? SysString_T.Inventory : SysString_T.ItemsOnSale, this.isSell ? SysString_T.ItemsOnSale : SysString_T.ItemsToBuy, this.isSell ? SysString_T.SellListPrice : SysString_T.BuyListPrice]; }
+    protected showsEnchant() { return true; }
     protected getTooltipContext(side: number): ItemTooltipContext_T { return this.isStore ? ItemTooltipContext_T.None : this.isSell ? ItemTooltipContext_T.UnitPrice : side ? ItemTooltipContext_T.Price : ItemTooltipContext_T.HideEnchant | ItemTooltipContext_T.HideCount | ItemTooltipContext_T.Price; }
     protected getIcon(item: ShopItem_T) {
         const icon = this.layer.getManager().strings.itemIcons[item.itemId];
@@ -316,7 +367,8 @@ export class NCShopWnd {
                 frame.dataset.selected = "";
                 frame.hidden = item !== this.selected[side];
                 this.layer.tile(button, 1, 1, 32, 32, 0, 0, 32, 32, this.getIcon(item));
-                if (!this.isSell && !this.isPreview && !this.isStore && side === 0 && item.count > 0) this.layer.text(button, String(item.count), NWindowStyle.RED_COLOR, FontType_T.SMALL, 1, 1);
+                if (this.showsEnchant() && isEnchanted(item)) createEnchantLabel(this.layer, button, item.enchantLevel);
+                else if (!this.isSell && !this.isPreview && !this.isStore && side === 0 && item.count > 0) this.layer.text(button, String(item.count), NWindowStyle.RED_COLOR, FontType_T.SMALL, 1, 1);
                 button.addEventListener("mouseenter", event => this.hoverItem(side, index, event.buttons));
                 button.addEventListener("mouseleave", () => {
                     if (this.hoveredSide !== side) return;
@@ -332,6 +384,7 @@ export class NCShopWnd {
                 if (item && this.onTooltip) this.onTooltip(item, button, item === this.selected[side], this.getTooltipContext(side));
             }
         });
+        if (this.receipt && !this.isSell) this.markSupplies();
         this.search.refresh();
     }
     protected drawTotal() {
@@ -339,10 +392,113 @@ export class NCShopWnd {
 
         for (const item of this.items[1]) total = BigInt.asIntN(64, total + BigInt(item.price) * BigInt(item.count));
         this.drawAmount(this.total, total.toString(), 331);
+        if (!this.receipt || this.isSell) return;
+
+        this.showSelection(0);
+        const names = this.layer.getManager().strings.itemNames;
+        this.basket.textContent = this.items[1].map(item => item.count + " × " + names[item.itemId]).join("\n") || (this.ru ? "Корзина пуста" : "Cart is empty");
+        const missing = total - BigInt(this.money.dataset.value);
+        this.balance.textContent = this.ru
+            ? "Итого   " + total.toLocaleString("ru") + " аден" + (missing > 0n ? "\nНе хватает " + missing.toLocaleString("ru") : "")
+            : "Total   " + total.toLocaleString("en") + " Adena" + (missing > 0n ? "\nShort by " + missing.toLocaleString("en") : "");
+        this.balance.classList.toggle("shortfall", missing > 0n);
+        this.okButton.setEnabled(this.items[1].length > 0 && missing <= 0n && total >= 0n);
+    }
+
+    public setWeapon(weapon: ItemInfo_T) {
+        if (!this.receipt || this.weapon === weapon) return;
+        this.weapon = weapon;
+        if (!this.isVisible() || this.isSell) return;
+        this.markSupplies();
+        this.showSelection(this.receiptSide);
+    }
+
+    private supply(itemId: number) {
+        const info = this.layer.getManager().strings.itemInfos[itemId];
+        if (info?.templateClass !== "etc") return null;
+        // Standard shots all share the generic Etc type. The item table supplies the grade.
+        const arrow = info.etcType === ItemEtcType_T.Arrow;
+        const physical = itemId === 1835 || (itemId >= 1463 && itemId <= 1467);
+        const blessed = itemId >= 3947 && itemId <= 3952;
+        const magic = (itemId >= 2509 && itemId <= 2514) || blessed;
+        if (!arrow && !physical && !magic) return null;
+        const supported = arrow ? this.weapon?.weaponType === ItemWeaponType_T.Bow :
+            (physical ? this.weapon?.soulshots : this.weapon?.spiritshots) > 0;
+        const label = this.ru ? (arrow ? "Лук" : physical ? "Удар" : blessed ? "Магия+" : "Магия")
+            : (arrow ? "Bow" : physical ? "Attack" : blessed ? "Magic+" : "Magic");
+        return { grade: info.crystalType, arrow, fits: supported && this.weapon.crystalType === info.crystalType, label,
+            name: arrow ? (this.ru ? "Стрелы" : "Arrows") : physical ? "Soulshot" : blessed ? "Blessed" : "Spiritshot" };
+    }
+
+    private markSupplies() {
+        const buttons = this.lists[0].content.children;
+        this.items[0].forEach((item, index) => {
+            buttons[index]?.classList.toggle("fits-weapon", !!this.supply(item.itemId)?.fits);
+        });
+    }
+
+    private selectSupply(item: ShopItem_T | null) {
+        const index = this.items[0].indexOf(item);
+        if (this.isSell || (item && (index < 0 || !this.supply(item.itemId)?.fits))) return;
+        this.search.close(false);
+        this.onSelect?.();
+        this.onHideTooltip?.();
+        this.pressed[0] = index;
+        this.selected[0] = item;
+        if (item) this.lists[0].setScroll(Math.floor(index / 6) * 35);
+        this.paintSelection(0);
+        this.showSelection(0);
+    }
+
+    private showSelection(side: number) {
+        this.receiptSide = side;
+        const item = this.getPressedItem(side);
+        const grade = (rank: CrystalGrade_T) => rank === CrystalGrade_T.None ? "NG" : CrystalGrade_T[rank];
+        const current = this.weapon && grade(this.weapon.crystalType);
+        const ru = this.ru, perItem = ru ? " аден за шт." : " Adena each";
+        const matches = this.search.isOpen() ? [] : this.items[0].filter(entry => this.supply(entry.itemId)?.fits);
+        const quickPick = matches.length > 0 && matches.length <= 4;
+        let text = ru ? "Нажми на товар сверху или на покупку внизу" : "Tap an item above or a cart item below";
+
+        if (item) {
+            text = this.layer.getManager().strings.itemNames[item.itemId] + "\n" + item.price.toLocaleString(ru ? "ru" : "en") + perItem;
+            const ammo = this.supply(item.itemId);
+            if (ammo) {
+                if (ammo.fits) text += "\n✓ " + ammo.label + " " + current;
+                else if (ammo.arrow) text += ru ? "\nНужен лук " + grade(ammo.grade) : "\nRequires a " + grade(ammo.grade) + " bow";
+                else if (!current) text += ru ? "\nСверь ранг оружия" : "\nCheck weapon grade";
+                else if (ammo.grade !== this.weapon.crystalType) text += ru ? "\nДля оружия нужен " + current : "\nWeapon needs " + current + " shots";
+                else text += ru ? "\nОружие не подходит" : "\nIncompatible weapon";
+            }
+        } else if (!this.search.isOpen() && this.items[0].some(entry => this.supply(entry.itemId))) {
+            text = ru ? (current ? "Оружие " + current + " · ✓ подходит" : "Сверь ранг оружия") + "\nУдары — Soulshot\nМагия — Spiritshot"
+                : (current ? "Weapon " + current + " · ✓ compatible" : "Check weapon grade") + "\nAttacks · Soulshot\nSpells · Spiritshot";
+        }
+        this.selection.className = !item && quickPick ? "shop-choices" : "";
+        this.selection.textContent = !item && quickPick ? "" : text;
+        if (!item && quickPick) {
+            const title = document.createElement("span");
+            title.textContent = (ru ? "Оружие " : "Weapon ") + current + " ·" + perItem;
+            this.selection.append(title);
+            for (const match of matches) {
+                const button = document.createElement("button"), ammo = this.supply(match.itemId);
+                button.type = "button";
+                button.textContent = ammo.label + " · " + match.price.toLocaleString(ru ? "ru" : "en") + "\n" + ammo.name;
+                button.addEventListener("mousedown", event => event.preventDefault());
+                button.onclick = () => this.selectSupply(match);
+                this.selection.append(button);
+            }
+        }
+        this.back.hidden = !item || !quickPick || side !== 0;
+        this.back.onclick = () => this.selectSupply(null);
+        this.move.disabled = !item;
+        this.move.textContent = side ? (ru ? "Убрать из корзины" : "Remove from cart") : (ru ? "Добавить" : "Add to cart");
+        this.move.onclick = () => this.moveSelected(side);
     }
     protected drawAmount(element: HTMLDivElement, value: string, y: number) {
         const text = value.replace(/(.)(?=(.{3})+$)/g, "$1,");
 
+        element.dataset.value = value;
         this.layer.renderText(element, text, NWindowStyle.DEFAULT_COLOR);
         this.layer.place(element, 247 - this.layer.measureText(text), y);
     }

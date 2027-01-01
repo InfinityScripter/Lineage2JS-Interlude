@@ -1,11 +1,15 @@
 import type NDomLayer from "./ndom";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import NCMinimizedWnd from "./nc-minimized-wnd";
+import NCMapSearch, { placeButton } from "./nc-map-search";
+import type { NamedPlace_T } from "./map-places";
 import NCTooltip from "./nc-tooltip";
 import { FontType_T } from "./nwindow-canvas";
 import type { QuestLocation_T } from "./nc-quest-wnd";
 import { SKIN_SLOTS } from "./skin-textures";
 import SysString_T from "./sys-string";
+import { useRussian } from "../preferences";
+import type { CursedWeapon_T, Location_T } from "../network/game-packets";
 import NWindowStyle from "./nwindow-style";
 
 const markerHeadingOffset = Math.PI * 0.5;
@@ -21,24 +25,31 @@ type MapInfo_T = { scaleX: number, scaleY: number, originX: number, originY: num
 
 const arrMapInfo: MapInfo_T[] = [
     { scaleX: 41 / 8192, scaleY: 41 / 8192, originX: 4096 * 32, originY: 8192 * 32, width: 1804, height: 2624, x: 0, y: 0, texture: "" },
-    { scaleX: 0.05, scaleY: 0.05, originX: -2832 * 32, originY: 7388 * 32, width: 653, height: 626, x: 242, y: 2536, texture: "L2Font-e.TownMap.map_talkin_island_village" },
-    { scaleX: 0.05, scaleY: 0.05, originX: -2792 * 32, originY: 4556 * 32, width: 768, height: 706, x: 269, y: 2079, texture: "L2Font-e.TownMap.map_gludin_village" },
-    { scaleX: 0.05, scaleY: 0.05, originX: -624 * 32, originY: 3672 * 32, width: 606, height: 647, x: 592, y: 1932, texture: "L2Font-e.TownMap.map_gludio_castle_town" },
-    { scaleX: 0.05, scaleY: 0.05, originX: 24 * 32, originY: 292 * 32, width: 950, height: 740, x: 721, y: 1394, texture: "L2Font-e.TownMap.map_dark_elven_village" },
-    { scaleX: 0.05, scaleY: 0.05, originX: 370 * 32, originY: 4326 * 32, width: 657, height: 618, x: 763, y: 2042, texture: "L2Font-e.TownMap.map_dion_castle_town" },
-    { scaleX: 0.05, scaleY: 0.05, originX: 370 * 32, originY: 5160 * 32, width: 650, height: 510, x: 739, y: 2156, texture: "L2Font-e.TownMap.map_floran_village" },
-    { scaleX: 0.05, scaleY: 0.05, originX: 2348 * 32, originY: 1524 * 32, width: 659, height: 623, x: 1086, y: 1595, texture: "L2Font-e.TownMap.map_town_of_oren" },
-    { scaleX: 0.05, scaleY: 0.05, originX: 1224 * 32, originY: 1334 * 32, width: 633, height: 675, x: 907, y: 1568, texture: "L2Font-e.TownMap.map_elven_village" },
-    { scaleX: 0.05, scaleY: 0.05, originX: 2298 * 32, originY: 4376 * 32, width: 950, height: 860, x: 1080, y: 2053, texture: "L2Font-e.TownMap.map_giran_castle_town" },
-    { scaleX: 0.05, scaleY: 0.05, originX: 3472 * 32, originY: 2188 * 32, width: 740, height: 760, x: 1260, y: 1706, texture: "L2Font-e.TownMap.map_hunters_village" },
-    { scaleX: 0.05, scaleY: 0.05, originX: 4352 * 32, originY: 512 * 32, width: 821, height: 971, x: 1410, y: 1446, texture: "L2Font-e.TownMap.map_town_of_aden" },
-    { scaleX: 0.05, scaleY: 0.05, originX: 3172 * 32, originY: 6644 * 32, width: 983, height: 839, x: 1227, y: 2436, texture: "L2Font-e.TownMap.map_heine" },
-    { scaleX: 0.05, scaleY: 0.05, originX: -1648 * 32, originY: -3776 * 32, width: 767, height: 701, x: 438, y: 743, texture: "L2Font-e.TownMap.map_orc_village" },
-    { scaleX: 0.05, scaleY: 0.05, originX: 3442 * 32, originY: -5874 * 32, width: 557, height: 737, x: 1253, y: 401, texture: "L2Font-e.TownMap.map_dwarven_village" },
-    { scaleX: 0.05, scaleY: 0.05, originX: 930 * 32, originY: -1744 * 32, width: 993, height: 699, x: 851, y: 1063, texture: "L2Font-e.TownMap.map_rune_village" },
-    { scaleX: 0.05, scaleY: 0.05, originX: 4383 * 32, originY: -2010 * 32, width: 763, height: 663, x: 1412, y: 1037, texture: "L2Font-e.TownMap.map_godard_castle_town" },
+    { scaleX: 0.05, scaleY: 0.05, originX: -2832 * 32, originY: 7388 * 32, width: 1024, height: 1024, x: 242, y: 2536, texture: "L2Font-e.TownMap.map_talkin_island_village" },
+    { scaleX: 0.05, scaleY: 0.05, originX: -2792 * 32, originY: 4556 * 32, width: 1024, height: 1024, x: 269, y: 2079, texture: "L2Font-e.TownMap.map_gludin_village" },
+    { scaleX: 0.05, scaleY: 0.05, originX: -624 * 32, originY: 3672 * 32, width: 1024, height: 1024, x: 592, y: 1932, texture: "L2Font-e.TownMap.map_gludio_castle_town" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 24 * 32, originY: 292 * 32, width: 1024, height: 1024, x: 721, y: 1394, texture: "L2Font-e.TownMap.map_dark_elven_village" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 370 * 32, originY: 4326 * 32, width: 1024, height: 1024, x: 763, y: 2042, texture: "L2Font-e.TownMap.map_dion_castle_town" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 370 * 32, originY: 5160 * 32, width: 1024, height: 1024, x: 739, y: 2156, texture: "L2Font-e.TownMap.map_floran_village" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 2348 * 32, originY: 1524 * 32, width: 1024, height: 1024, x: 1086, y: 1595, texture: "L2Font-e.TownMap.map_town_of_oren" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 1224 * 32, originY: 1334 * 32, width: 1024, height: 1024, x: 907, y: 1568, texture: "L2Font-e.TownMap.map_elven_village" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 2298 * 32, originY: 4376 * 32, width: 1024, height: 1024, x: 1080, y: 2053, texture: "L2Font-e.TownMap.map_giran_castle_town" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 3472 * 32, originY: 2188 * 32, width: 1024, height: 1024, x: 1260, y: 1706, texture: "L2Font-e.TownMap.map_hunters_village" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 4352 * 32, originY: 512 * 32, width: 1024, height: 1024, x: 1410, y: 1446, texture: "L2Font-e.TownMap.map_town_of_aden" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 3172 * 32, originY: 6644 * 32, width: 1024, height: 1024, x: 1227, y: 2436, texture: "L2Font-e.TownMap.map_heine" },
+    { scaleX: 0.05, scaleY: 0.05, originX: -1648 * 32, originY: -3776 * 32, width: 1024, height: 1024, x: 438, y: 743, texture: "L2Font-e.TownMap.map_orc_village" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 3442 * 32, originY: -5874 * 32, width: 1024, height: 1024, x: 1253, y: 401, texture: "L2Font-e.TownMap.map_dwarven_village" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 930 * 32, originY: -1744 * 32, width: 1024, height: 1024, x: 852, y: 1062, texture: "L2Font-e.TownMap.map_rune_village" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 4383 * 32, originY: -2010 * 32, width: 1024, height: 1024, x: 1401, y: 1038, texture: "L2Font-e.TownMap.map_godard_castle_town" },
+    // The rest of the zones with a picture in the Interlude zonename-e.dat; it gives 1024x1024 for every picture
+    { scaleX: 0.05, scaleY: 0.05, originX: 77344, originY: -147392, width: 1024, height: 1024, x: 1104, y: 605, texture: "L2Font-e.TownMap.map_town_of_schuttgart" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 34830, originY: 235950, width: 1024, height: 1024, x: 106, y: 2485, texture: "L2Font-e.TownMap.dungeon_map_elven_ruin" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 7400, originY: -124192, width: 1024, height: 1024, x: 745, y: 765, texture: "L2Font-e.TownMap.dungeon_map_dungeon_of_trial" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 134800, originY: -182650, width: 1024, height: 1024, x: 1388, y: 453, texture: "L2Font-e.TownMap.dungeon_map_abaodoned_mime" },
+    { scaleX: 0.05, scaleY: 0.05, originX: -57500, originY: 39808, width: 1024, height: 1024, x: 444, y: 1572, texture: "L2Font-e.TownMap.dungeon_map_black_magic_laboratory" },
+    { scaleX: 0.05, scaleY: 0.05, originX: 8320, originY: 68086, width: 1024, height: 1024, x: 794, y: 1687, texture: "L2Font-e.TownMap.dungeon_map_elven_underground_fortress" },
 ];
-const cacheMapIds = new Map([[20, 3], [21, 2], [35, 1], [43, 9], [48, 5], [58, 6], [62, 13], [64, 14], [74, 10], [77, 11], [101, 7], [107, 4], [113, 8], [118, 12], [122, 12], [269, 16], [291, 15]]);
+const cacheMapIds = new Map([[20, 3], [21, 2], [35, 1], [43, 9], [48, 5], [58, 6], [62, 13], [64, 14], [74, 10], [77, 11], [101, 7], [107, 4], [113, 8], [118, 12], [122, 12], [269, 16], [291, 15], [326, 17], [32, 18], [60, 19], [66, 20], [110, 21], [114, 22]]);
 const TEX_ZOOM_IN = "L2UI_CH3.Minimap.MapButton_ZoomIn1";
 const TEX_ZOOM_IN_DOWN = "L2UI_CH3.Minimap.MapButton_ZoomIn2";
 const TEX_ZOOM_OUT = "L2UI_CH3.Minimap.MapButton_ZoomOut1";
@@ -52,16 +63,24 @@ const TEX_MARKER = "L2UI.MinimapWnd.MinimapPos";
 const TEX_SHADOW = "L2UI_CH3.Minimap.MapShadow";
 const TEX_SUN = "L2UI_CH3.Minimap.Map_Sun";
 const TEX_MOON = "L2UI_CH3.Minimap.Map_Moon";
+const TEX_ZARICHE = "L2UI_CH3.Minimap.cursedmapicon01", TEX_AKAMANAH = "L2UI_CH3.Minimap.cursedmapicon02", TEX_BOTH_CURSED = "L2UI_CH3.Minimap.cursedmapicon00";
 const TEX_QUEST = "L2UI_CH3.Minimap.MapIcon_Mark";
 const TEX_BUTTON = SKIN_SLOTS.button;
 const TEX_BUTTON_DOWN = SKIN_SLOTS.buttonDown;
-const arrMaps = Array.from({ length: 6 }, (_, i) => `L2Font-e.Minimap.ch4_worldmap${i + 1}`);
+const arrMaps = Array.from({ length: 6 }, (_, i) => `L2Font-e.Minimap.int_worldmap${i + 1}`);
 
 export class NCMapWnd {
-    public static getTextures() { return [TEX_BACK, TEX_MARKER, TEX_TARGET, TEX_PARTY, TEX_SHADOW, TEX_SUN, TEX_MOON, TEX_QUEST, TEX_BUTTON, TEX_BUTTON_DOWN, TEX_ZOOM_IN, TEX_ZOOM_IN_DOWN, TEX_ZOOM_OUT, TEX_ZOOM_OUT_DOWN, ...NCFrameCtrl.getTextures(), ...NCMinimizedWnd.getTextures(TEX_FOLDED), ...new NCTooltip().getTextures()]; }
+    public static getTextures() { return [TEX_BACK, TEX_MARKER, TEX_TARGET, TEX_PARTY, TEX_SHADOW, TEX_SUN, TEX_MOON, TEX_ZARICHE, `${TEX_ZARICHE}_drop`, TEX_AKAMANAH, `${TEX_AKAMANAH}_drop`, TEX_BOTH_CURSED, TEX_QUEST, TEX_BUTTON, TEX_BUTTON_DOWN, TEX_ZOOM_IN, TEX_ZOOM_IN_DOWN, TEX_ZOOM_OUT, TEX_ZOOM_OUT_DOWN, ...NCFrameCtrl.getTextures(), ...NCMinimizedWnd.getTextures(TEX_FOLDED), ...new NCTooltip().getTextures()]; }
     public readonly element: HTMLDivElement;
     public onShow: () => void = null;
+    public onAtlas: () => void = null;
+    public onReturn: (place: Location_T | null) => void = null;
+    public getDestination: () => NamedPlace_T | null = null;
+    public onDestination: (place: NamedPlace_T | null) => void = null;
+    public readonly search: NCMapSearch;
+    public onGuide: () => void = null;
     protected readonly layer: NDomLayer;
+    protected readonly ru = useRussian();
     protected readonly minimized: NCMinimizedWnd;
     protected readonly viewport: HTMLDivElement;
     protected readonly map: HTMLDivElement;
@@ -85,6 +104,8 @@ export class NCMapWnd {
     protected worldY = 0;
     protected worldZ = 0;
     protected readonly arrTargetMarkers: MapTargetMarker_T[] = [];
+    protected cursedWeapons: (CursedWeapon_T & { name: string })[] = [];
+    protected readonly arrCursedMarkers: HTMLDivElement[] = [];
     protected readonly arrPartyMarkers: MapPartyMarker_T[] = [];
     protected readonly tooltip = new NCTooltip();
     protected partyMembers: readonly MapPartyMember_T[] = [];
@@ -92,6 +113,16 @@ export class NCMapWnd {
     protected partyTooltipIndex = -1;
     protected partyTimer = 0;
     protected readonly marker: HTMLDivElement;
+    protected readonly deathMarker: HTMLDivElement;
+    protected readonly deathButton: HTMLDivElement;
+    protected readonly clearDeathButton: HTMLDivElement;
+    protected deathLocation: Location_T = null;
+    protected readonly placeMarker: HTMLDivElement;
+    protected readonly directions: HTMLDivElement;
+    protected readonly destinationName: HTMLSpanElement;
+    protected readonly distanceLabel: HTMLSpanElement;
+    protected destination: NamedPlace_T = null;
+    protected distance = -1;
     protected readonly questMarker: HTMLDivElement;
     protected questLocation: QuestLocation_T = null;
     protected questCaption: HTMLDivElement = null;
@@ -103,17 +134,18 @@ export class NCMapWnd {
     protected positionY = 0;
 
     public constructor(layer: NDomLayer) {
+        const ru = this.ru;
         this.layer = layer;
         this.element = layer.createWindow(0, 0, 334, 383);
         this.element.hidden = true;
         this.element.tabIndex = -1;
         this.minimized = new NCMinimizedWnd(layer, this.element, () => this.setVisible(true), TEX_FOLDED, SysString_T.MapAltM, false);
         layer.tile(this.element, 0, 20, 334, 363, 0, 0, 334, 363, TEX_BACK);
-        NCFrameCtrl.createDOM(layer, this.element, 334, layer.getManager().getSysString(SysString_T.Map), true, () => this.setVisible(false), null, () => this.minimize()); // NWindow 0x10062182: minimap window title
+        NCFrameCtrl.createDOM(layer, this.element, 334, ru ? "Карта" : layer.getManager().getSysString(SysString_T.Map), true, () => this.setVisible(false), null, () => this.minimize()); // NWindow 0x10062182: minimap window title
         this.viewport = layer.createWindow(3, 21, 328, 328, this.element);
         this.viewport.style.overflow = "hidden";
         this.viewport.tabIndex = 0;
-        this.viewport.setAttribute("aria-label", "World map. Use arrow keys or drag to pan.");
+        this.setMapLabel();
 
         // NCMinimapWnd bounds 0x1025cce0 / 0x1025cd28 exclude the tiles' padded right/bottom edges.
         const map = this.map = layer.createWindow(0, 0, 1804, 2624, this.viewport);
@@ -158,7 +190,7 @@ export class NCMapWnd {
         }
         this.returnButton = layer.button(this.viewport, 301, 301, 24, 24, TEX_ZOOM_OUT, TEX_ZOOM_OUT_DOWN, null, null, () => this.returnToWorld());
         this.returnButton.hidden = true;
-        this.returnButton.setAttribute("aria-label", "Return to world map");
+        this.returnButton.setAttribute("aria-label", ru ? "Вернуться к карте мира" : "Return to world map");
         this.returnButton.setAttribute("role", "button");
         this.returnButton.tabIndex = 0;
         this.returnButton.addEventListener("keydown", event => {
@@ -169,6 +201,13 @@ export class NCMapWnd {
             this.returnToWorld();
         });
         this.returnButton.addEventListener("mousedown", event => event.stopPropagation());
+        const deathLabel = ru ? "Место гибели" : "Last death";
+        this.deathMarker = layer.createWindow(0, 0, 20, 20, map);
+        this.deathMarker.setAttribute("aria-label", deathLabel);
+        Object.assign(this.deathMarker.style, {
+            pointerEvents: "none", borderRadius: "50%", boxShadow: "inset 0 0 0 1px #ffdb9c, 0 1px 3px #241305",
+            background: "linear-gradient(#fff4d8 0 0) center/3px 12px no-repeat, linear-gradient(#fff4d8 0 0) center/12px 3px no-repeat, #862421"
+        });
         this.marker = layer.tile(map, 0, 0, 32, 32, 0, 0, 32, 32, TEX_MARKER);
         this.questMarker = layer.tile(map, 0, 0, 32, 32, 0, 0, 32, 32, TEX_QUEST);
         for (let i = 0; i < 8; i++) {
@@ -192,46 +231,52 @@ export class NCMapWnd {
         this.clock = layer.text(this.element, "", NWindowStyle.DEFAULT_COLOR, FontType_T.LARGE, 32, 40);
         this.clockIcon.style.pointerEvents = this.clock.style.pointerEvents = "none";
 
-        const label = layer.getManager().getSysString(SysString_T.CurrentLocation);
-        const center = () => this.centerPosition();
-        const current = layer.button(this.element, 249, 355, 76, 23, TEX_BUTTON, TEX_BUTTON_DOWN, null, label, center);
+        const mapButton = (x: number, y: number, w: number, h: number, text: string, press: () => void, label = text) => {
+            const button = layer.button(this.element, x, y, w, h, TEX_BUTTON, TEX_BUTTON_DOWN, null, text, press, null, 76);
 
-        const partyLabel = layer.getManager().getSysString(SysString_T.PartyMember);
-        const party = layer.button(this.element, 89, 355, 76, 23, TEX_BUTTON, TEX_BUTTON_DOWN, null, partyLabel, () => this.cyclePartyMember());
+            button.classList.add("map-control");
+            button.tabIndex = 0;
+            button.setAttribute("role", "button");
+            button.setAttribute("aria-label", label);
+            button.addEventListener("keydown", event => {
+                if (event.repeat || event.key !== "Enter" && event.key !== " ") return;
 
-        party.tabIndex = 0;
-        party.setAttribute("role", "button");
-        party.setAttribute("aria-label", partyLabel);
-        party.addEventListener("keydown", event => {
-            if (event.repeat || event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                layer.getManager().playButtonSound(true);
+                press();
+            });
+            return button;
+        };
 
-            event.preventDefault();
-            layer.getManager().playButtonSound(true);
-            this.cyclePartyMember();
+        this.deathButton = mapButton(112, 31, 96, 28, deathLabel, () => this.centerDeath());
+        const clearLabel = ru ? "Снять метку гибели" : "Clear death marker";
+        this.clearDeathButton = mapButton(214, 31, 31, 28, "×", () => this.setDeathLocation(null), clearLabel);
+        this.clearDeathButton.title = clearLabel;
+        this.setDeathLocation(null);
+
+        mapButton(249, 355, 76, 23, ru ? "Где я" : layer.getManager().getSysString(SysString_T.CurrentLocation), () => this.centerPosition());
+        mapButton(9, 355, 76, 23, ru ? "Мобы" : "Mobs", () => this.onAtlas?.());
+        mapButton(252, 31, 76, 23, ru ? "Справка" : layer.getManager().getSysString(SysString_T.WorldInfo), () => this.onGuide?.());
+        mapButton(89, 355, 76, 23, ru ? "Группа" : layer.getManager().getSysString(SysString_T.PartyMember), () => this.cyclePartyMember());
+        mapButton(169, 355, 76, 23, ru ? "Задание" : layer.getManager().getSysString(SysString_T.TargetLocation), () => this.centerQuestLocation());
+        this.placeMarker = layer.createWindow(0, 0, 16, 16, map);
+        this.placeMarker.classList.add("map-place-pin");
+        this.directions = layer.createWindow(0, 0, 289, 37, this.element);
+        this.directions.classList.add("map-directions");
+        this.directions.hidden = this.placeMarker.hidden = true;
+        const center = placeButton(this.directions, "", () => this.centerPlace(this.destination));
+        this.destinationName = document.createElement("span");
+        this.distanceLabel = document.createElement("span");
+        center.append(this.destinationName, this.distanceLabel);
+        const stop = placeButton(this.directions, "×", () => this.setDestination(null));
+        stop.title = ru ? "Снять маршрут" : "Stop guiding";
+        stop.setAttribute("aria-label", stop.title);
+        this.search = new NCMapSearch(layer, this.element, point => this.setDestination(point), point => {
+            const target = this.getDestination();
+            if (target && point.name === target.name && point.x === target.x && point.y === target.y && point.z === target.z)
+                this.setDestination(null);
         });
-        const targetLabel = layer.getManager().getSysString(SysString_T.TargetLocation);
-        const target = layer.button(this.element, 169, 355, 76, 23, TEX_BUTTON, TEX_BUTTON_DOWN, null, targetLabel, () => this.centerQuestLocation());
-
-        target.tabIndex = 0;
-        target.setAttribute("role", "button");
-        target.setAttribute("aria-label", targetLabel);
-        target.addEventListener("keydown", event => {
-            if (event.repeat || event.key !== "Enter" && event.key !== " ") return;
-
-            event.preventDefault();
-            layer.getManager().playButtonSound(true);
-            this.centerQuestLocation();
-        });
-        current.tabIndex = 0;
-        current.setAttribute("role", "button");
-        current.setAttribute("aria-label", label);
-        current.addEventListener("keydown", event => {
-            if (event.repeat || event.key !== "Enter" && event.key !== " ") return;
-
-            event.preventDefault();
-            layer.getManager().playButtonSound(true);
-            center();
-        });
+        this.viewport.classList.add("ndom-drag", "map-control");
         this.viewport.addEventListener("mousedown", event => {
             if (event.button !== 0) return;
 
@@ -294,6 +339,7 @@ export class NCMapWnd {
             return;
         }
 
+        this.search.close();
         this.hideQuestCaption();
         this.hidePartyCaptions();
         window.clearTimeout(this.partyTimer);
@@ -434,11 +480,98 @@ export class NCMapWnd {
         this.marker.hidden = x < 12 || x > 316 || y < 12 || y >= 316;
     }
 
+    public setCursedWeapons(weapons: readonly CursedWeapon_T[], names: Record<number, string>) { // MinimapWnd.uc DrawCursedWeapon
+        this.cursedWeapons = weapons.map(weapon => ({ ...weapon, name: names[weapon.itemId] }));
+        this.placeCursedWeapons();
+    }
+
+    protected placeCursedWeapons() {
+        for (const element of this.arrCursedMarkers.splice(0)) element.remove();
+        if (this.mapId) return;
+
+        const cells = new Map<string, { left: number, top: number, icon: string, title: string }>(), size = Math.trunc(arrMapInfo[0].scaleX * (3 * 4096));
+
+        for (const { itemId, isOwned, x, y, name } of this.cursedWeapons) { // DrawGridIcon marks the square of the grid, not the exact place
+            const [left, top] = this.project(x, y, true).map(value => Math.floor(value / size) * size);
+            const other = cells.get(`${left}:${top}`), icon = `${itemId === 8190 ? TEX_ZARICHE : TEX_AKAMANAH}${isOwned ? "" : "_drop"}`;
+
+            cells.set(`${left}:${top}`, { left, top, icon: other ? TEX_BOTH_CURSED : icon, title: other ? `${other.title}\n${name}` : name });
+        }
+        for (const { left, top, icon, title } of cells.values()) {
+            const element = this.layer.tile(this.map, left, top - 12, 60, 72, 0, 0, 60, 72, icon);
+
+            element.title = title;
+            this.arrCursedMarkers.push(element);
+        }
+    }
+
     protected paintTargetMarkers() {
         for (const marker of this.arrTargetMarkers) {
             const x = marker.x - this.viewport.scrollLeft, y = marker.y - this.viewport.scrollTop;
 
             marker.element.hidden = x < 12 || x > 316 || y < 12 || y >= 316;
+        }
+    }
+
+    public setDeathLocation(location: Location_T | null) {
+        if (this.deathLocation) this.onReturn?.(null);
+        // The player position is mutable and changes on respawn.
+        this.deathLocation = location && { x: location.x, y: location.y, z: location.z };
+        this.deathButton.hidden = this.clearDeathButton.hidden = !location;
+        this.paintDeathMarker();
+    }
+
+    protected paintDeathMarker() {
+        const point = this.deathLocation;
+        this.deathMarker.hidden = !point || (this.mapId !== 0 && this.mapId !== this.getMapId(point.x, point.y, point.z));
+        if (this.deathMarker.hidden) return;
+
+        const [x, y] = this.projectPoint(point);
+        this.layer.place(this.deathMarker, x - 10, y - 10);
+    }
+
+    protected projectPoint({ x, y, z }: Location_T) {
+        return this.project(x, y, !this.mapId && z >= -6874 && z <= -4874);
+    }
+
+    protected centerDeath() {
+        if (!this.deathLocation) return;
+        this.centerPlace(this.deathLocation);
+        this.onReturn?.(this.deathLocation);
+    }
+
+    protected centerPlace(place: Location_T) {
+        if (!place) return;
+        if (this.mapId && this.mapId !== this.getMapId(place.x, place.y, place.z)) this.setMapId(0);
+        const [x, y] = this.projectPoint(place);
+        this.scrollTo(x - 164, y - 164);
+    }
+
+    protected setDestination(place: NamedPlace_T | null) {
+        this.onDestination(place);
+        this.centerPlace(place);
+        this.paintDestination();
+    }
+
+    protected paintDestination(force = false) {
+        const point = this.getDestination?.() ?? null;
+        if (force || this.destination !== point) {
+            this.destination = point;
+            this.directions.hidden = !point;
+            this.placeMarker.hidden = !point || (this.mapId !== 0 && this.mapId !== this.getMapId(point.x, point.y, point.z));
+            if (!point) return;
+            this.destinationName.textContent = this.destinationName.title = point.name;
+            this.placeMarker.setAttribute("aria-label", point.name);
+            const [x, y] = this.projectPoint(point);
+            this.layer.place(this.placeMarker, x - 8, y - 8);
+            const nearBottom = !this.placeMarker.hidden && arrMapInfo[this.mapId].height - y < 72;
+            this.layer.place(this.directions, 9, nearBottom ? 65 : 291);
+        }
+        if (!point) return;
+        const distance = Math.round(Math.hypot(this.worldX - point.x, this.worldY - point.y));
+        if (distance !== this.distance) {
+            this.distance = distance;
+            this.distanceLabel.textContent = this.search.distances.format(distance);
         }
     }
 
@@ -526,6 +659,12 @@ export class NCMapWnd {
 
     protected getMapId(x: number, y: number, z: number) { return cacheMapIds.get(this.layer.getManager().getZoneNameInfo(x, y, z)?.id) || 0; }
 
+    protected setMapLabel() {
+        const label = this.ru ? (this.mapId ? "Карта города" : "Карта мира") + ". Перетаскивайте карту или нажимайте стрелки." :
+            (this.mapId ? "Town" : "World") + " map. Use arrow keys or drag to pan.";
+        this.viewport.setAttribute("aria-label", label);
+    }
+
     protected setMapId(id: number) {
         this.mapId = id;
         const info = arrMapInfo[id];
@@ -536,7 +675,7 @@ export class NCMapWnd {
         this.townMap.hidden = true;
         this.paintGrid();
         this.returnButton.hidden = id === 0;
-        this.viewport.setAttribute("aria-label", `${id ? "Town" : "World"} map. Use arrow keys or drag to pan.`);
+        this.setMapLabel();
         if (id)
             this.layer.place(this.townMap, 0, 0, info.width, info.height);
         this.loadMapTextures(id);
@@ -546,6 +685,9 @@ export class NCMapWnd {
             this.layer.place(marker.element, marker.x, marker.y);
         }
         this.setQuestLocation(this.questLocation);
+        this.paintDeathMarker();
+        this.paintDestination(true);
+        this.placeCursedWeapons();
         this.paintTargetMarkers();
         this.paintPartyMarkers();
     }
@@ -597,12 +739,13 @@ export class NCMapWnd {
         this.worldX = x;
         this.worldY = y;
         this.worldZ = z;
+        this.paintDestination();
         const height = Math.trunc(z);
         const name = this.layer.getManager().getZoneName(x, y, z);
 
         if (name !== this.zoneName) {
             this.zoneName = name;
-            const text = `${this.layer.getManager().getSysString(SysString_T.CurrentPosition)} : ${name}`;
+            const text = this.ru ? "Вы здесь · " + name : `${this.layer.getManager().getSysString(SysString_T.CurrentPosition)} : ${name}`;
 
             this.layer.renderText(this.zoneCaption, text, NWindowStyle.DEFAULT_COLOR);
             this.zoneCaption.setAttribute("aria-label", text);
@@ -623,6 +766,12 @@ export class NCMapWnd {
         this.setPosition(x, y, false, z);
         this.setMapId(this.getMapId(x, y, z));
         this.centerPosition();
+    }
+
+    public showTarget(location: Location_T, markers: readonly Location_T[] = []) {
+        this.search.close();
+        this.setTargetLocations([...markers, location]);
+        this.centerLocation(location.x, location.y, location.z);
     }
 
     protected centerLocation(x: number, y: number, z: number) {

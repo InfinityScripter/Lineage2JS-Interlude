@@ -68,8 +68,12 @@ export class SkillVisualEffect implements SkillScriptHost_T {
 
     public update(currentTime: number): void {
         this.lastTime = currentTime;
-        for (const actor of this.projectileCasts.keys())
-            if (!this.host.isAlive(actor)) this.projectileCasts.delete(actor);
+        if (this.projectileCasts.size) {
+            for (const actor of this.projectileCasts.keys())
+                if (!this.host.isAlive(actor)) this.projectileCasts.delete(actor);
+        }
+        for (let i = this.castingEffects.length - 1; i >= 0; i--)
+            if (!this.host.isAlive(this.castingEffects[i])) this.castingEffects.splice(i, 1);
         this.placement.update();
         for (let i = this.firecrackers.length - 1; i >= 0; i--)
             if (!this.firecrackers[i].update(currentTime)) this.firecrackers.splice(i, 1);
@@ -394,6 +398,10 @@ export class SkillVisualEffect implements SkillScriptHost_T {
                     if (effect.rejectNullAfterSpawn && frame.effectSpawned) throw new Error(`Native skill '${skill.name}' has a null associated actor after a spawned effect.`);
                     continue;
                 }
+                // A delayed shot may outlive its target. Keep the flash and any return flight to the caster.
+                if (!effectTarget && effect.projectile?.target === "target") continue;
+                // A skipped shot falls back to the caster for explosion effects. Only a projectile has an impact location.
+                if (phase === "explosion" && source === caster && effect.position === "lastTarget") continue;
                 if (effect.primaryTargetOnly && effectTarget !== target) continue;
                 if (effect.secondaryTargetOnly && effectTarget === target) continue;
                 if (effect.preShotBones) {

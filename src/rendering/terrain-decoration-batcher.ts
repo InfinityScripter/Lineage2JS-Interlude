@@ -1,4 +1,4 @@
-import { DoubleSide, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, MeshBasicMaterial, Scene, StreamDrawUsage, type BufferGeometry, type Camera, type Material, type WebGLRenderer } from "three";
+import { DoubleSide, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, MeshBasicMaterial, Scene, StreamDrawUsage, type BufferGeometry, type Camera, type Material, type Object3D, type WebGLRenderer } from "three";
 import type { RenderItem } from "three/src/renderers/webgl/WebGLRenderLists.js";
 import type TerrainDecoration from "../objects/terrain-decoration";
 import type { TerrainDecorationGroup_T } from "../objects/terrain-decoration";
@@ -194,8 +194,27 @@ export class TerrainDecorationBatcher {
         return peers;
     }
 
+    public removeSector(sector: Object3D): void {
+        for (let i = this.batches.length - 1; i >= 0; i--) {
+            const batch = this.batches[i];
+            const owned = batch.sources.some(source => {
+                for (let parent = source.parent; parent; parent = parent.parent)
+                    if (parent === sector) return true;
+                return false;
+            });
+            if (!owned) continue;
+
+            batch.sources.length = 0;
+            batch.dispose();
+            this.batches.splice(i, 1);
+        }
+    }
+
     public clear(): void {
-        for (const batch of this.batches) batch.dispose();
+        for (const batch of this.batches) {
+            batch.sources.length = 0;
+            batch.dispose();
+        }
         this.batches.length = 0;
     }
 

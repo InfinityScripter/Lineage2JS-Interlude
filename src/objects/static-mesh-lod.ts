@@ -3,11 +3,26 @@ import { CLIPPING_RANGE_SCALE } from "../rendering/l2-env";
 import type { IStaticMeshActorDecodeInfo, StaticMeshLodLevel_T } from "@l2js/engine/contracts/mesh";
 
 const tmpPivot = new Vector3();
+const deferredBillboards = new WeakMap<BufferGeometry, Map<number, Vector3>>();
 
-export function expandBillboardBounds(bounds: THREE.Box3, attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, index: number) {
-    const radius = Math.abs(attribute.getZ(index));
-    if (!radius) return;
-    const x = attribute.getX(index), y = attribute.getY(index);
+export function getBillboards(geometry: BufferGeometry) {
+    return geometry.attributes.lodBillboard ?? deferredBillboards.get(geometry);
+}
+
+export function expandBillboardBounds(bounds: THREE.Box3, attribute: ReturnType<typeof getBillboards>, index: number) {
+    let x: number, y: number, radius: number;
+    if (attribute instanceof Map) {
+        const pivot = attribute.get(index);
+        if (!pivot) return;
+        x = pivot.x;
+        y = pivot.y;
+        radius = Math.abs(pivot.z);
+    } else {
+        radius = Math.abs(attribute.getZ(index));
+        if (!radius) return;
+        x = attribute.getX(index);
+        y = attribute.getY(index);
+    }
     bounds.min.x = Math.min(bounds.min.x, x - radius);
     bounds.max.x = Math.max(bounds.max.x, x + radius);
     bounds.min.y = Math.min(bounds.min.y, y - radius);
@@ -29,8 +44,9 @@ export class StaticMeshLod {
     protected readonly vertex: number;
     protected readonly count: number;
     protected readonly groups?: BufferGeometry["groups"];
+    protected deferredMask = 0;
 
-    public constructor(geometry: BufferGeometry, actor: IStaticMeshActorDecodeInfo, start: number, positions: Float32Array, matrix?: Matrix4) {
+    public constructor(geometry: BufferGeometry, actor: IStaticMeshActorDecodeInfo, start: number, positions: Float32Array, matrix?: Matrix4, deferBillboards = false) {
         this.geometry = geometry;
         this.vertex = start;
         this.count = positions.length / 3;
@@ -44,7 +60,11 @@ export class StaticMeshLod {
         for (let i = 1; i < this.levels.length; i++) {
             if (!this.levels[i].billboard) continue;
             let attr = geometry.getAttribute("lodBillboard") as BufferAttribute;
-            if (!attr) {
+            let pending = deferredBillboards.get(geometry);
+            if (deferBillboards && !attr) {
+                if (!pending) deferredBillboards.set(geometry, pending = new Map());
+                this.deferredMask |= 1 << i;
+            } else if (!attr) {
                 attr = new BufferAttribute(new Float32Array(geometry.getAttribute("position").count * 3), 3);
                 geometry.setAttribute("lodBillboard", attr);
             }
@@ -53,7 +73,13 @@ export class StaticMeshLod {
             for (let j = this.levels[i].vertex; j < end; j++) {
                 tmpPivot.set(0, positions[j * 3 + 1], positions[j * 3 + 2]);
                 if (matrix) tmpPivot.applyMatrix4(matrix);
-                attr.setXYZ(start + j, tmpPivot.x, tmpPivot.y, positions[j * 3] * scale);
+                const width = positions[j * 3] * scale;
+                if (attr) attr.setXYZ(start + j, tmpPivot.x, tmpPivot.y, width);
+                else {
+                    // Retain the same float32 bounds as the shader without the full batch attribute.
+                    const radius = Math.fround(width);
+                    if (radius) pending.set(start + j, new Vector3(Math.fround(tmpPivot.x), Math.fround(tmpPivot.y), radius));
+                }
             }
         }
 
@@ -126,6 +152,16 @@ export class StaticMeshLod {
         }
 
         if (mask === this.mask) return false;
+        if (mask & this.deferredMask) {
+            const pending = deferredBillboards.get(this.geometry);
+            if (pending) {
+                const attr = new BufferAttribute(new Float32Array(this.geometry.getAttribute("position").count * 3), 3);
+                for (const [index, pivot] of pending) attr.setXYZ(index, pivot.x, pivot.y, pivot.z);
+                this.geometry.setAttribute("lodBillboard", attr);
+                deferredBillboards.delete(this.geometry);
+            }
+            this.deferredMask = 0;
+        }
         this.mask = mask;
         if (this.groups) this.selectGroups();
         return true;

@@ -9,26 +9,30 @@ import type { SectorObject } from "../../objects/zone-object";
 import MeshBounds from "../mesh-bounds";
 import ProjectorRenderer from "../projector-renderer";
 import type PawnRenderableComponent from "./pawn-renderable-component";
+import { isTouchMode } from "../../touch/touch-mode";
 
 const tmpPawnPosition = new Vector3();
 const tmpFocusPosition = new Vector3();
 const tmpShadowDirection = new Vector3(0, 0, -1);
 const arrShadowCasters: Object3D[] = [];
 const SHADOW_TRANSITION_TIME = 250;
+const TOUCH_SHADOW_RANGE_SCALE = 0.25;
 
 type ShadowTransition_T = { frame: number, time: number, projected: boolean, blend: number };
 
 export class ProjectorComponent {
+    protected readonly isTouch = isTouchMode();
     protected readonly blobs = new BlobShadows();
     protected readonly shadowProjector = new ShadowProjector();
     protected readonly projectorRenderer = new ProjectorRenderer(this.shadowProjector);
     public readonly meshBounds = new MeshBounds(this.shadowProjector);
     public keepMinFrameRate = false; // GL2KeepMinFrameRate.
+    public isMinimumFrame = false; // Alt+P keeps the lower detail on
     public readonly largeShadowCasters = new Set<BaseActor>();
     protected pawnShadow = true;
     public extendedShadows = false;
     protected pawnShadowLimited = false;
-    protected pawnShadowFrameTime = 1000 / 60;
+    public pawnShadowFrameTime = 1000 / 60;
     protected pawnShadowLowFrameRateTime = 0;
     protected pawnShadowRecoveryTime = 0;
     protected pawnShadowLastTickTime = 0;
@@ -43,7 +47,7 @@ export class ProjectorComponent {
     public setPawnShadow(enabled: boolean, extended = false): void {
         this.pawnShadow = enabled;
         this.extendedShadows = extended;
-        this.shadowProjector.setExtendedShadows(enabled && extended);
+        this.shadowProjector.setExtendedShadows(enabled && (extended || this.isTouch));
     }
 
     public isPawnShadowLimited(): boolean { return this.pawnShadowLimited; }
@@ -55,7 +59,10 @@ export class ProjectorComponent {
     public updateFrameRate(tickTime: number, inWorld: boolean): void {
         const frameTime = this.pawnShadowLastTickTime > 0 ? tickTime - this.pawnShadowLastTickTime : 0;
         this.pawnShadowLastTickTime = tickTime;
-        if (inWorld && frameTime > 0) {
+        if (inWorld && this.isMinimumFrame) {
+            this.pawnShadowLimited = this.keepMinFrameRate = true;
+            this.pawnShadowRecoveryTime = 0;
+        } else if (inWorld && frameTime > 0) {
             this.pawnShadowFrameTime += (Math.min(frameTime, 100) - this.pawnShadowFrameTime) * Math.min(frameTime / 500, 1);
             this.pawnShadowLowFrameRateTime = !this.pawnShadowLimited && frameTime > 1000 / 30 ? this.pawnShadowLowFrameRateTime + Math.min(frameTime, 100) : 0;
             if (!this.pawnShadowLimited && this.pawnShadowLowFrameRateTime >= 3000) {
@@ -110,16 +117,25 @@ export class ProjectorComponent {
 
         this.blobs.geometry.instanceCount = 0;
         const extended = inWorld && this.extendedShadows;
+        const touchStandard = inWorld && this.isTouch && !extended;
         if (this.pawnShadow && (!this.pawnShadowLimited || extended)) {
             const gui = this.getGui();
             for (const component of pawnRenderables) {
                 const pawn = component.getParent();
                 if (pawn === player) continue;
 
-                const projected = !this.pawnShadowLimited && (pawn === target || gui.hasNameplate(pawn) || !extended && (gui.getScreen() !== "world" || this.largeShadowCasters.has(pawn)));
-                if (!extended || !pawn.visible || !this.blobs.canAddPawn(component)) {
+                let projected = !this.pawnShadowLimited && (pawn === target || gui.hasNameplate(pawn) || !extended && (gui.getScreen() !== "world" || this.largeShadowCasters.has(pawn)));
+                if (!extended && !projected) continue;
+                if ((!extended && !touchStandard) || !pawn.visible || !this.blobs.canAddPawn(component)) {
                     if (projected) arrShadowCasters.push(pawn);
                     continue;
+                }
+
+                // Reuse the extended mode's fade to contact shadows within the standard viewing distance.
+                const position = touchStandard ? pawn.getWorldPosition(tmpPawnPosition) : null;
+                if (position && pawn !== target && !this.largeShadowCasters.has(pawn)) {
+                    if (!isInShadowRange(position, tmpFocusPosition)) continue;
+                    projected = isInShadowRange(position, tmpFocusPosition, TOUCH_SHADOW_RANGE_SCALE);
                 }
 
                 const alpha = this.updateShadowTransition(pawn, projected);
@@ -127,11 +143,14 @@ export class ProjectorComponent {
                     arrShadowCasters.push(pawn);
                     if (alpha < 1) this.shadowOpacities.set(pawn, alpha);
                 }
-                if (alpha < 1) this.blobs.addPawn(component, pawn.getWorldPosition(tmpPawnPosition), 1 - alpha);
+                if (alpha < 1) this.blobs.addPawn(component, position ?? pawn.getWorldPosition(tmpPawnPosition), 1 - alpha);
             }
         }
 
-        this.shadowProjector.update(renderer, focus, arrShadowCasters, tmpShadowDirection, this.largeShadowCasters, target, extended, this.shadowOpacities);
+        const getRank = (pawn: Object3D) => pawn === player || pawn === target ? 0 : pawn.position.distanceToSquared(camera.position);
+        arrShadowCasters.sort((a, b) => getRank(a) - getRank(b)); // the first ones keep the sharpest animation
+
+        this.shadowProjector.update(renderer, focus, arrShadowCasters, tmpShadowDirection, this.largeShadowCasters, target, extended, this.shadowOpacities, this.pawnShadowFrameTime);
         this.blobs.finish();
     }
 

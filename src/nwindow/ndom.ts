@@ -1,5 +1,5 @@
 import NCTooltip, { type TooltipSource_T } from "./nc-tooltip";
-import { DIGIT_CELLS, DIGIT_FONTS, DigitFont_T, FontType_T } from "./nwindow-canvas";
+import { DIGIT_CELLS, DIGIT_FONTS, DigitFont_T, FontType_T, TEX_DEFAULT_ICON } from "./nwindow-canvas";
 import type NWindowManager from "./nwindow-manager";
 import { SKIN_SLOTS } from "./skin-textures";
 import { supportsBitmap } from "../browser";
@@ -45,7 +45,7 @@ function glyphHtml(x: number, y: number, w: number, h: number, u: number, v: num
 export type NDomCheckBox_T = HTMLDivElement & { setChecked(checked: boolean): void, getChecked(): boolean };
 export type NDomButton_T = HTMLDivElement & { setLabel(label: string): void, setEnabled(isEnabled: boolean): void, setTextures(normal: string, down: string, over?: string): void };
 export type NDomScrollPane_T = HTMLDivElement & { content: HTMLDivElement, setContentHeight(height: number, preserveScroll?: boolean): void, setHeight(height: number): void, setScroll(position: number, isClamped?: boolean): void, getScroll(): number };
-export type NDomEdit_T = HTMLDivElement & { input: HTMLInputElement, getValue(): string, setValue(value: string): void, appendValue(value: string): void, setEnabled(isEnabled: boolean): void, setWidthLimit(width: number): void, focus(): void };
+export type NDomEdit_T = HTMLDivElement & { input: HTMLInputElement, getValue(): string, setValue(value: string): void, appendValue(value: string): void, setEnabled(isEnabled: boolean): void, setWidthLimit(width: number): void, focus(): void, onNumber?: () => void };
 
 export class NDomLayer {
     protected readonly tooltips = new NCTooltip();
@@ -301,6 +301,7 @@ export class NDomLayer {
     public bindResizeCursor(element: HTMLElement, index: number, fallback: "ns-resize" | "ew-resize", onStart: (event: MouseEvent) => (move: MouseEvent) => void) {
         const manager = this.manager, cursor = manager.getCursor(index, fallback);
 
+        element.classList.add("ndom-drag");
         element.style.cursor = cursor;
         element.style.setProperty("--nwindow-native-cursor", fallback);
         element.addEventListener("mousedown", event => {
@@ -351,6 +352,7 @@ export class NDomLayer {
     public async loadTextures(paths: string[], tinted: [string, number][] = [], useIntrinsicAlpha = true, atlasWidth = ATLAS_WIDTH) { // tinted copies share atlas pages of the same call
         const canvas = this.manager.canvas;
 
+        paths = paths.map(path => path || TEX_DEFAULT_ICON);
         await canvas.loadTextures([...paths, ...tinted.map(([path]) => path)], useIntrinsicAlpha);
 
         const requests = [...new Map<string, [string, number]>([...paths.map(path => [path, NWindowStyle.NO_TINT] as [string, number]), ...tinted].map(([path, tint]) => {
@@ -364,13 +366,19 @@ export class NDomLayer {
         if (requests.length === 0) return;
 
         const keys = requests.map(([atlasKey]) => atlasKey);
-        const animations: { frames: (ImageBitmap | HTMLCanvasElement)[], frameTime: number }[] = requests.map(([, [key, tint]]) => tint === NWindowStyle.NO_TINT ? canvas.getTextureAnimation(key, useIntrinsicAlpha) : { frames: [canvas.getTintedImage(key, tint, -1, useIntrinsicAlpha)], frameTime: 0 });
+        const animations: { frames: (ImageBitmap | HTMLImageElement | HTMLCanvasElement)[], frameTime: number }[] = requests.map(([, [key, tint]]) => tint === NWindowStyle.NO_TINT ? canvas.getTextureAnimation(key, useIntrinsicAlpha) : { frames: [canvas.getTintedImage(key, tint, -1, useIntrinsicAlpha)], frameTime: 0 });
         const images = animations.flatMap(image => image.frames);
         const places: [number, number][] = [];
         const arrPages: number[][] = [[]];
+        const frames: AtlasFrame_T[] = [];
         let x = 0, y = 0, shelf = 0;
 
         for (const i of images.map((_, i) => i).sort((a, b) => images[b].height - images[a].height)) {
+            const image = images[i];
+            if ("src" in image) {
+                frames[i] = { url: image.src, x: 0, y: 0, atlasWidth: image.width, atlasHeight: image.height };
+                continue;
+            }
             if (x > 0 && x + images[i].width > atlasWidth) {
                 x = 0;
                 y += shelf + 1;
@@ -388,9 +396,8 @@ export class NDomLayer {
             shelf = Math.max(shelf, images[i].height);
         }
 
-        const frames: AtlasFrame_T[] = [];
-
         for (const page of arrPages) {
+            if (!page.length) continue;
             const atlas = document.createElement("canvas");
 
             atlas.width = Math.max(...page.map(i => places[i][0] + images[i].width + 1));
@@ -628,7 +635,11 @@ export class NDomLayer {
             const texture = isDown && isHover ? textures.down : isHover ? textures.over : textures.normal;
 
             face.hidden = !texture;
-            if (texture) this.setTile(face, w, h, 0, 0, textureWidth, h, texture);
+            if (texture) {
+                // BigButton has only 23 painted rows. Leave the transparent padding out when stretching the face.
+                const textureHeight = Math.min(h, textures.normal === SKIN_SLOTS.bigButton ? 23 : this.manager.canvas.getTexture(texture).height);
+                this.setTile(face, w, h, 0, 0, textureWidth, textureHeight, texture);
+            }
         };
         const updateLabel = () => {
             caption.hidden = !text;
@@ -814,6 +825,7 @@ export class NDomLayer {
         };
 
         element.style.overflow = "hidden";
+        element.dataset.step = String(step);
         element.content = content;
         element.getScroll = () => scroll;
         const setScroll = (position: number, isClamped = true, isForced = true) => {
@@ -844,6 +856,7 @@ export class NDomLayer {
         pushButton(downButton, 1);
         this.tile(thumb, 0, 0, 15, 8, 0, 0, 15, 8, SKIN_SLOTS.scrollThumbTop);
         thumb.tabIndex = -1;
+        thumb.classList.add("ndom-drag");
         thumb.addEventListener("mousedown", event => {
             if (event.button !== 0 && event.button !== 2) return;
 
@@ -901,6 +914,7 @@ export class NDomLayer {
 
             input.value = value;
             input.setSelectionRange(newCaret, newCaret);
+            element.onNumber?.();
         }
 
         element.className = "ndom-edit";

@@ -1,3 +1,5 @@
+import { fogPresetKey, preferences } from "../preferences";
+import { isTouchMode } from "../touch/touch-mode";
 import { IEngineComponent } from "./components";
 import type { WorkerMemoryStats_T } from "../assets/decode-worker/decode-protocol";
 import Stats from "../rendering/stats";
@@ -66,6 +68,8 @@ export class UIManager implements IEngineComponent<GameManager> {
     protected characterArmor: ICharacterArmorSelection = { chest: 0, legs: 0, gloves: 0, boots: 0 };
     protected spawnedNpc: BaseActor = null;
     protected npcSpawnRequest = 0;
+    protected characterControlsDeferred = false;
+    protected characterControlsLoad: Promise<void> = null;
 
     public constructor() {
         this.debugView.className = "debug-view";
@@ -79,7 +83,7 @@ export class UIManager implements IEngineComponent<GameManager> {
         header.append(title, hint);
         this.stats.dom.classList.add("debug-stats");
         this.stats.showPanel(0);
-        this.statsWindow.style.display = localStorage.getItem("showFPS:*") === "true" ? "block" : "none";
+        this.statsWindow.style.display = preferences.getItem("showFPS:*") === "true" ? "block" : "none";
         document.body.appendChild(this.stats.dom);
 
         const tabs = document.createElement("nav");
@@ -264,11 +268,27 @@ export class UIManager implements IEngineComponent<GameManager> {
     public isInspecting(): boolean { return !this.debugView.hidden && this.activeTab === "inspect"; }
     public inspect(clientX: number, clientY: number): void { this.inspector.pick(clientX, clientY); }
 
+    public deferCharacterControls(): void {
+        this.characterControlsDeferred = true;
+        if (!this.debugView.hidden) this.loadDeferredCharacterControls();
+    }
+
+    protected loadDeferredCharacterControls(): void {
+        if (!this.characterControlsDeferred || this.characterControlsLoad) return;
+        this.characterControlsLoad = this.addCharacterControls().then(() => {
+            this.characterControlsDeferred = false;
+        }, error => {
+            this.characterControlsLoad = null;
+            console.warn("Failed to load character debug controls", error);
+        });
+    }
+
     public toggleDebugView(): void {
         if (loginServer && !this.debugView.hidden) this.manGame.getComponent("input").setFreeCamera(false);
         this.updateDebugControls();
         if (!this.debugView.hidden) this.selectDebugTab("controls");
         this.debugView.hidden = !this.debugView.hidden;
+        if (!this.debugView.hidden) this.loadDeferredCharacterControls();
     }
 
     protected addDebugTab(key: DebugTab, label: string, tabs: HTMLElement, content: HTMLElement): void {
@@ -345,7 +365,7 @@ export class UIManager implements IEngineComponent<GameManager> {
         panel.append(this.statisticsCanvas, this.statisticsElement);
         this.addCheckbox(panel, "Show FPS overlay", this.statsWindow.style.display !== "none", value => {
             this.statsWindow.style.display = value ? "block" : "none";
-            localStorage.setItem("showFPS:*", String(value));
+            preferences.setItem("showFPS:*", String(value));
         });
     }
 
@@ -426,7 +446,10 @@ export class UIManager implements IEngineComponent<GameManager> {
         summary.textContent = title;
         section.appendChild(summary);
         this.debugTabs.get(tab)!.panel.appendChild(section);
-        if (standalone) this.standaloneSections.push(section);
+        if (standalone) {
+            section.hidden = !!loginServer;
+            this.standaloneSections.push(section);
+        }
         return section;
     }
 
@@ -494,12 +517,12 @@ export class UIManager implements IEngineComponent<GameManager> {
         return button;
     }
 
-    public setFogPreset(preset: string) {
+    public setFogPreset(preset: string, save: boolean = true) {
         if (!/^[1-5]$/.test(preset)) throw new Error(`Invalid fog preset '${preset}'.`);
 
         this.fogPreset = preset;
         if (this.fogPresetSelect) this.fogPresetSelect.value = preset;
-        localStorage.setItem("fogPreset:*", preset);
+        if (save) preferences.setItem(fogPresetKey(isTouchMode()), preset);
         this.manGame.getComponent("render").needsUpdate = true;
     }
 
@@ -572,6 +595,7 @@ export class UIManager implements IEngineComponent<GameManager> {
         const physics = this.manGame.getComponent("physics");
         const render = this.manGame.getComponent("render");
         const groups = await asset.getCharGroups();
+        this.characterControlsDeferred = false;
         const section = this.addSection("Character", false, "controls", true);
         const groupOptions: Record<string, number> = {};
         for (const group of groups) groupOptions[group.name] = group.index;
@@ -612,7 +636,9 @@ export class UIManager implements IEngineComponent<GameManager> {
             }
         };
         const buildVariantControls = (): void => {
-            const group = groups[this.characterGroup];
+            const group = groups.find(item => item.index === this.characterGroup) || groups[0];
+            if (!group) return;
+            this.characterGroup = group.index;
             variants.innerHTML = "";
             this.characterFace = Math.min(this.characterFace, group.faceVariants - 1);
             this.characterHair = group.hairStyles.includes(this.characterHair) ? this.characterHair : group.hairStyles[0];
@@ -720,40 +746,40 @@ export class UIManager implements IEngineComponent<GameManager> {
     public addClippingRangeControls(): void {
         const asset = this.manGame.getComponent("asset"), render = this.manGame.getComponent("render");
         const clippingRange = asset.userConfig.clippingRange;
-        const options = JSON.parse(localStorage.getItem("option:*") || "{}");
+        const options = JSON.parse(preferences.getItem("option:*") || "{}");
         const postProcessType = options.postProcessType ?? asset.userConfig.game.postProcessType;
         render.setPostProcessType(postProcessType);
         this.addSelect(this.qualitySection, "Shader", SHADER_OPTIONS, String(postProcessType), value => {
-            const postProcessType = Number(value), options = JSON.parse(localStorage.getItem("option:*") || "{}");
-            localStorage.setItem("option:*", JSON.stringify({ ...options, postProcessType }));
+            const postProcessType = Number(value), options = JSON.parse(preferences.getItem("option:*") || "{}");
+            preferences.setItem("option:*", JSON.stringify({ ...options, postProcessType }));
             render.setPostProcessType(postProcessType);
         });
         const lod = options.staticMeshLod === true, ambientOcclusion = getAmbientOcclusionMode(options.ambientOcclusion);
         render.setAmbientOcclusion(ambientOcclusion);
         this.addSelect(this.qualitySection, "Ambient occlusion", AMBIENT_OCCLUSION_OPTIONS, ambientOcclusion, value => {
             const mode = getAmbientOcclusionMode(value);
-            const options = JSON.parse(localStorage.getItem("option:*") || "{}");
-            localStorage.setItem("option:*", JSON.stringify({ ...options, ambientOcclusion: mode }));
+            const options = JSON.parse(preferences.getItem("option:*") || "{}");
+            preferences.setItem("option:*", JSON.stringify({ ...options, ambientOcclusion: mode }));
             render.setAmbientOcclusion(mode);
         });
         const lightShafts = options.lightShafts === true;
         render.setLightShafts(lightShafts);
         this.addCheckbox(this.qualitySection, "Light shafts", lightShafts, value => {
-            const options = JSON.parse(localStorage.getItem("option:*") || "{}");
-            localStorage.setItem("option:*", JSON.stringify({ ...options, lightShafts: value }));
+            const options = JSON.parse(preferences.getItem("option:*") || "{}");
+            preferences.setItem("option:*", JSON.stringify({ ...options, lightShafts: value }));
             render.setLightShafts(value);
         });
         const enhancedFog = options.enhancedFog === true;
         render.setEnhancedFog(enhancedFog);
         this.addCheckbox(this.qualitySection, "Enhanced fog", enhancedFog, value => {
-            const options = JSON.parse(localStorage.getItem("option:*") || "{}");
-            localStorage.setItem("option:*", JSON.stringify({ ...options, enhancedFog: value }));
+            const options = JSON.parse(preferences.getItem("option:*") || "{}");
+            preferences.setItem("option:*", JSON.stringify({ ...options, enhancedFog: value }));
             render.setEnhancedFog(value);
         });
         render.setStaticMeshLod(lod);
         this.addCheckbox(this.qualitySection, "Static mesh LOD", lod, value => {
-            const options = JSON.parse(localStorage.getItem("option:*") || "{}");
-            localStorage.setItem("option:*", JSON.stringify({ ...options, staticMeshLod: value }));
+            const options = JSON.parse(preferences.getItem("option:*") || "{}");
+            preferences.setItem("option:*", JSON.stringify({ ...options, staticMeshLod: value }));
             render.setStaticMeshLod(value);
         });
         this.addRange(this.qualitySection, "Emitter Range", clippingRange.actor, 1, 12, 0.5, value => {

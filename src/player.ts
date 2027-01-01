@@ -1,5 +1,6 @@
 import { Object3D, Vector3 } from "three";
 import BaseActor from "./base-actor";
+import { MountType_T } from "./network/game-packets";
 import WaterEffectsComponent from "./physics/components/water-effects-component";
 import type RenderManager from "./rendering/render-manager";
 import LandmarkComponent from "./rendering/components/landmark-component";
@@ -7,6 +8,7 @@ import LandmarkComponent from "./rendering/components/landmark-component";
 export class Player extends BaseActor {
     public readonly isPlayer = true;
     public readonly type = "Player";
+    private wyvernViewOffset: number;
 
     public constructor(renderManager: RenderManager) {
         super(renderManager);
@@ -17,6 +19,10 @@ export class Player extends BaseActor {
 
     public getCameraTargetPosition(target: Vector3): Vector3 {
         this.getWorldPosition(target);
+        if (this.ridePawn && this.rideType === MountType_T.WYVERN) {
+            this.wyvernViewOffset ??= (this.ridePawn.getWorldPosition(target.clone()).z - target.z) / 2;
+            target.z += this.wyvernViewOffset;
+        }
         // CalcBehindView 0x807ceb..0x807d1b uses ViewTarget.Location + CameraViewHeightAdjust.
         target.z += this.getCollisionHeight() + (this.renderManager.getParent().getComponent("asset").playerController.scriptProperties.get("CameraViewHeightAdjust") as number);
         return target;

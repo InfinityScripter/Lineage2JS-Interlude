@@ -16,6 +16,10 @@ import type { PawnCreateSelection_T } from "../nwindow/nc-pawn-create-wnd";
 import { setVector } from "./network-location";
 import { setLoadingProgress, showLoadingError, loadingTexts } from "../loading-progress";
 import SystemMessage_T from "../nwindow/system-message";
+import { isTouchMode } from "../touch/touch-mode";
+import { watchPhoneResume } from "./phone-resume";
+import { warmParts } from "../assets/warm-parts";
+import { isWebKit } from "../browser";
 
 export enum GMTransferPhase_T { Idle, Queued, Restart, Reconnect, Login, SelectServer, SelectCharacter, Complete }
 
@@ -24,6 +28,13 @@ type GMServerTransfer_T = { phase: GMTransferPhase_T, lastPhase: GMTransferPhase
 const GAME_TIME_SCALE = 1 / 6; // GameTimeController: one in-game day lasts four real hours.
 
 type TimeCheck_T = { challenge: number, count: number };
+
+const ACCOUNT_IN_USE_RETRIES = 3;
+const LOGOUT_WINDOW_MS = 3000;
+const RETURN_WINDOW_MS = 5 * 60_000;
+const LOGIN_TIMEOUT_MS = 40_000;
+type ReturnTarget = { server: number, charId: number, name: string, expires: number, busy: boolean };
+export type ReturnState = "ready" | "area" | "connecting" | "waiting" | "retry";
 
 export class NetworkSession {
     public login: LoginClient = null;
@@ -35,6 +46,12 @@ export class NetworkSession {
     public account: string = null;
     protected loginAccount: string = null;
     protected loginPassword: string = null;
+    protected serverId = 0;
+    protected returnTarget: ReturnTarget = null;
+    protected logoutTime = 0;
+    protected returnTimer = 0;
+    protected loginTimer = 0;
+    protected resumeWatch: ReturnType<typeof watchPhoneResume> = null;
     public gmTransfer: GMServerTransfer_T = null;
     public sessionKey: SessionKey_T = null;
     public characters: GamePackets.CharSelectEntry_T[] = [];
@@ -63,7 +80,6 @@ export class NetworkSession {
             }
             this.lobby = new L2Lobby(this.network.getParent(), (appearance, actor, deferSoundsAndEffects) => this.network.actors.loadAppearance(appearance, actor, deferSoundsAndEffects));
 
-            void this.network.actors.loadNpcNames();
             void this.network.community.loadRadar();
 
             const tasks = {
@@ -83,36 +99,143 @@ export class NetworkSession {
 
         this.lobby.showLogin();
         setLoadingProgress(0.9, loadingTexts.loginLighting(), true);
-        while (!render.isSectorWarm(render.getLevel())) await new Promise(resolve => setTimeout(resolve, 50));
+        while (render.getLevel() && !render.isSectorWarm(render.getLevel())) await new Promise(resolve => setTimeout(resolve, 50));
         this.network.ui.showLogin();
-        if (firstLogin) void asset.precacheCharacters();
+        if (firstLogin) void asset.precacheCharacters().catch(error => console.warn("Character precache failed", error));
     }
 
-    public async connectLogin(account: string, password: string) {
+    public enteredWorld() {
+        this.clearReturn();
+        this.stopResumeWatch();
+        const game = this.game;
+        if (!this.loginPassword || !isTouchMode() || game.isPlayingReplay()) return;
+        this.resumeWatch = watchPhoneResume(game, () => void this.recoverConnection(game));
+    }
+
+    public stopResumeWatch() {
+        this.resumeWatch?.stop();
+        this.resumeWatch = null;
+    }
+
+    protected async recoverConnection(game: GameClient) {
+        if (game !== this.game || !this.network.actors.inWorld || !this.loginPassword || this.gmTransfer || game.isPlayingReplay()) return;
+        game.onClose = null;
+        game.close();
+        await this.onDisconnected(this.network.ui.getSystemMessage(SystemMessage_T.DisconnectedFromServer), "connection");
+        await this.reconnect();
+    }
+
+    protected clearReturn() {
+        if (!this.returnTarget) return;
+        this.returnTarget = null;
+        window.clearTimeout(this.returnTimer);
+        this.network.ui.setReconnect(null);
+    }
+
+    protected forgetLogin() {
+        this.stopResumeWatch();
+        window.clearTimeout(this.loginTimer);
+        this.clearReturn();
+        this.loginAccount = this.loginPassword = null;
+        this.sessionKey = null;
+    }
+
+    protected setReturnState(state: ReturnState) {
+        const target = this.returnTarget;
+        target.busy = state === "connecting" || state === "waiting";
+        this.network.ui.setReconnect(target.name, state);
+        if (state === "waiting") return; // the original connection deadline still applies
+        window.clearTimeout(this.returnTimer);
+        const remaining = target.expires - Date.now();
+        this.returnTimer = window.setTimeout(() => {
+            if (this.returnTarget !== target) return;
+            if (target.busy && Date.now() < target.expires) this.loginFailed(new Error("Reconnection timed out."));
+            else this.cancelLogin();
+        }, target.busy ? Math.min(LOGIN_TIMEOUT_MS, remaining) : remaining);
+    }
+
+    protected watchLogin(login: LoginClient) {
+        window.clearTimeout(this.loginTimer);
+        if (this.returnTarget || this.gmTransfer || !isTouchMode()) return;
+        this.loginTimer = window.setTimeout(() => {
+            if (this.login === login) this.loginFailed({ systemMessageIds: [SystemMessage_T.DisconnectedFromServer] });
+        }, LOGIN_TIMEOUT_MS);
+    }
+
+    public async reconnect() {
+        const target = this.returnTarget;
+        if (!target || target.busy) return;
+        if (Date.now() >= target.expires || !this.loginAccount || !this.loginPassword) return this.cancelLogin();
+        this.setReturnState("connecting");
+        await this.connectLogin(this.loginAccount, this.loginPassword, target);
+    }
+
+    protected loginFailed(error: any) {
+        if (this.returnTarget && !error?.systemMessageIds && this.returnTarget.expires > Date.now()) {
+            this.login?.close();
+            this.login = null;
+            const game = this.game;
+            this.game = null;
+            game?.close();
+            this.sessionKey = null;
+            this.setReturnState("retry");
+            this.network.ui.showLogin();
+            return;
+        }
+        this.cancelLogin();
+        this.network.ui.showMessage(this.getLoginErrorMessage(error));
+    }
+
+    public async connectLogin(account: string, password: string, target: ReturnTarget = null, enterOnlyWorld = false) {
         if (this.game?.isPlayingReplay()) throw new Error(`Cannot log in during replay playback.`);
+        if (!target) this.clearReturn();
         this.gmTransfer = null;
         if (this.login) this.login.close();
 
         this.loginAccount = account;
         this.loginPassword = password;
-        const login = this.login = new LoginClient();
         this.account = account.toLowerCase();
         this.network.ui.setLoginBusy(true);
 
-        try {
-            const servers = await login.login(this.loginUrl, account, password);
+        // A dropped character can remain in combat for 15 s. Retry only the explicit "account in use" response.
+        for (let retries = target ? 10 : ACCOUNT_IN_USE_RETRIES; ; retries--) {
+            if (target && Date.now() >= target.expires) return this.cancelLogin();
+            const login = this.login = new LoginClient();
+            this.watchLogin(login);
 
-            if (this.login !== login) return;
-            this.network.ui.showServers(servers, login.lastServerId);
-            void login.pingServers((serverId, ping) => this.network.ui.setServerPing(serverId, ping));
-        } catch (e) {
-            if (this.login !== login) return;
-            this.network.ui.showLogin();
-            this.network.ui.showMessage(this.getLoginErrorMessage(e));
+            try {
+                const servers = await login.login(this.loginUrl, account, password);
+
+                if (this.login !== login) return;
+                if (target) {
+                    if (Date.now() >= target.expires) return this.cancelLogin();
+                    if (servers.some(server => server.id === target.server && server.isUp)) return this.connectGame(target.server);
+                    this.clearReturn();
+                } else if (enterOnlyWorld || isTouchMode()) {
+                    const choices = enterOnlyWorld ? servers.filter(server => server.isUp) : servers;
+                    if (choices.length === 1 && choices[0].isUp) return this.connectGame(choices[0].id);
+                }
+                window.clearTimeout(this.loginTimer);
+                this.network.ui.showServers(servers, login.lastServerId);
+                void login.pingServers((serverId, ping) => this.network.ui.setServerPing(serverId, ping));
+                return;
+            } catch (e) {
+                if (this.login !== login) return;
+                if (retries > 0 && (e as { systemMessageIds?: number[] }).systemMessageIds?.includes(SystemMessage_T.AccountInUse)) { // after a page reload the server first drops the old connection
+                    if (target) this.setReturnState("waiting");
+                    login.close();
+                    await new Promise(resolve => setTimeout(resolve, 2000));
+                    if (this.login !== login) return;
+                    continue;
+                }
+                this.loginFailed(e);
+                return;
+            }
         }
     }
 
     public cancelLogin() {
+        this.forgetLogin();
         this.gmTransfer = null;
         this.timeCheck = null;
         const login = this.login, game = this.game;
@@ -127,30 +250,40 @@ export class NetworkSession {
     public async connectGame(serverId: number) {
         const login = this.login, transfer = this.gmTransfer;
 
-        if (this.connectingGame === login || this.game?.isConnected()) return;
+        if (!login || this.connectingGame === login || this.game?.isConnected()) return;
         const server = login.servers.find(entry => entry.id === serverId);
+        if (!server) return;
 
         this.connectingGame = login;
+        this.watchLogin(login);
         try {
             const key = await login.selectServer(server.id);
 
             if (this.login !== login || this.gmTransfer !== transfer) return;
             this.sessionKey = key;
+            this.serverId = server.id;
             this.network.ui.setCrestServer(server.id);
             const game = this.game = new GameClient();
 
             game.onTargetRequest = () => this.network.combat.onManualTargetRequest();
             game.clipMove = (target, origin) => this.network.plugins.clipMove(target, origin);
-            game.onPacket = (opcode, packet) => { if (this.game === game) this.network.onPacket(opcode, packet); };
-            game.onClose = (code, reason) => { if (this.game === game) void this.onDisconnected(`Game server closed the connection (${code}${reason ? ` ${reason}` : ""}).`); };
+            game.onPacket = (opcode, packet) => {
+                if (this.game !== game) return;
+                if (opcode === GamePackets.GameServerPacket_T.SkillCoolTime) this.resumeWatch?.acknowledge();
+                this.network.onPacket(opcode, packet);
+            };
+            game.onClose = (code, reason) => {
+                if (this.game !== game) return;
+                console.warn(`Game server closed the connection (${code} ${reason}).`);
+                void this.onDisconnected(this.network.ui.getSystemMessage(SystemMessage_T.DisconnectedFromServer), "connection");
+            };
 
             this.gameServerUrl = login.getGameServerUrl(server);
             await game.connect(this.gameServerUrl, login.takeSelectedServerSocket());
         } catch (e) {
             if (this.login !== login || this.gmTransfer !== transfer) return;
             if (transfer) transfer.error = (e as Error).message;
-            this.network.ui.showLogin();
-            this.network.ui.showMessage(this.getLoginErrorMessage(e));
+            this.loginFailed(e);
         } finally { if (this.connectingGame === login) this.connectingGame = null; }
     }
 
@@ -161,6 +294,7 @@ export class NetworkSession {
     }
 
     public relogin() {
+        this.forgetLogin();
         this.game.close();
         this.game = null;
         this.lobby.showLogin();
@@ -183,6 +317,12 @@ export class NetworkSession {
         this.network.ui.setSelectedCharacter(index);
     }
 
+    public async showCreate() {
+        if (this.lobby.hasPicture()) setLoadingProgress(0.5, loadingTexts.loginScreens(0, 1, ["character creation"]), true);
+        await this.lobby.showCreate();
+        this.network.ui.showCreateCharacter(this.templates);
+    }
+
     public cancelCreate() {
         this.network.ui.showCharacters(this.characters);
         void this.lobby.showSelect(this.characters);
@@ -201,7 +341,7 @@ export class NetworkSession {
         if (character.name && !this.network.ui.getScreenCanvas().hasGlyphs(character.name)) { this.network.ui.showMessage(this.network.ui.getSystemMessage(SystemMessage_T.IncorrectCharacterName)); return; }
 
         this.selectedSlot = slot;
-        this.network.ui.showLoading();
+        this.network.ui.showLoading(false, !!this.returnTarget);
         this.game.characterSelected(slot, this.gmTransfer ? this.gmTransfer.position : null);
     }
 
@@ -272,25 +412,39 @@ export class NetworkSession {
 
     public restoreCharacter(slot: number) { this.game.characterRestore(slot); }
 
-    public async onDisconnected(reason: string) {
+    public async onDisconnected(reason: string, interruption?: "connection" | "area") {
+        window.clearTimeout(this.loginTimer);
+        const actor = this.network.actors, entry = this.characters[this.selectedSlot];
+        const isLogout = Date.now() - this.logoutTime < LOGOUT_WINDOW_MS;
+        const offer = interruption && !isLogout && actor.inWorld && entry && entry.charId === actor.userId &&
+            this.serverId && this.loginPassword && !this.gmTransfer && !this.network.isPlayingReplay() && isTouchMode();
         if (this.gmTransfer) this.gmTransfer.error = reason;
         this.network.leaveWorld();
         this.game = null;
-        this.network.ui.showMessage(reason);
+        this.sessionKey = null;
+        if (offer) {
+            this.returnTarget = { server: this.serverId, charId: entry.charId, name: entry.name, expires: Date.now() + RETURN_WINDOW_MS, busy: false };
+            this.setReturnState(interruption === "area" ? "area" : "ready");
+        } else if (interruption && this.returnTarget?.busy && this.returnTarget.expires > Date.now()) {
+            this.setReturnState(interruption === "area" ? "area" : "retry");
+        } else this.forgetLogin();
         await this.showLogin(this.loginUrl);
-        this.network.ui.showMessage(reason);
+        if (!this.game && !this.returnTarget) this.network.ui.showMessage(reason);
     }
 
     public onCharCreateOk(packet: PacketReader) {
-        if (packet.d() !== 1 || packet.getRemaining()) throw new Error("Invalid CharCreateOk payload.");
+        if (packet.d() !== 1) throw new Error("Invalid CharCreateOk payload.");
     }
 
-    public onCharDeleteOk(packet: PacketReader) {
-        if (packet.getRemaining()) throw new Error("Invalid CharDeleteOk payload.");
+    public onCharDeleteOk() {
     }
 
     public onCharSelected(packet: PacketReader) {
         const selected = GamePackets.readCharSelected(packet);
+        const target = this.returnTarget;
+        if (target && (target.charId !== selected.charId || target.name !== selected.name || Date.now() >= target.expires)) return this.cancelLogin();
+        // Login succeeded. Keep the confirmed hero through map loading, which can outlast the login timeout.
+        if (target) window.clearTimeout(this.returnTimer);
         const entry = this.characters[this.selectedSlot];
         const render = this.network.getParent().getComponent("render");
         const environment = render.getEnvironment();
@@ -302,21 +456,24 @@ export class NetworkSession {
         render.player.teleportTo(setVector(new Vector3(), selected), true);
         this.network.getParent().getComponent("input").resetFollowCamera();
 
-        void this.enterSelectedWorld(entry);
+        const sector = render.getSectorId(render.player.position);
+        void warmParts(isWebKit ? "common" : sector.join("_"));
+        void this.network.movement.townPrefetch.request(...sector, true);
+        void this.waitForWorld(this.network.actors.enterWorld(entry));
     }
 
-    protected async enterSelectedWorld(entry: GamePackets.Appearance_T): Promise<void> {
+    public async waitForWorld(load: Promise<void>): Promise<void> {
         const game = this.game, actors = this.network.actors, generation = actors.teleportGeneration;
 
         try {
-            await actors.enterWorld(entry);
+            await load;
         } catch (error) {
             if (this.game !== game || actors.teleportGeneration !== generation) return;
 
             await this.reportWorldEntryFailure("Unable to enter the world", error, async reason => {
                 game.onClose = null;
                 game.close();
-                await this.onDisconnected(reason);
+                await this.onDisconnected(reason, "area");
             });
         }
     }
@@ -346,7 +503,13 @@ export class NetworkSession {
 
     public requestRestart() { if (this.game?.isPlayingReplay()) void this.stopReplayPlayback(); else if (this.network.actors.inWorld) this.game.requestRestart(); }
 
-    public logout() { if (this.game?.isPlayingReplay()) void this.stopReplayPlayback(); else if (this.network.actors.inWorld) this.game.logout(); }
+    public logout() {
+        if (this.game?.isPlayingReplay()) void this.stopReplayPlayback();
+        else if (this.network.actors.inWorld) {
+            this.logoutTime = Date.now(); // The server can refuse in a fight, then the login must still be there after a real disconnect.
+            this.game.logout();
+        }
+    }
 
     public async playReplay(bytes: Uint8Array, lockCamera = true, useChatData = false): Promise<void> {
         if (this.network.actors.inWorld || this.game || this.network.ui.getScreen() !== "login" && this.network.ui.getScreen() !== "replay") throw new Error(`Replay playback requires the login screen.`);
@@ -526,12 +689,20 @@ export class NetworkSession {
     public getReplayRecordingTime() { return this.game ? this.game.getRecordingTime() : null; }
 
     public async showLobby() {
+        window.clearTimeout(this.loginTimer);
         const game = this.game, characters = this.characters, transfer = this.gmTransfer;
         const isTransferList = transfer && transfer.phase === GMTransferPhase_T.SelectServer;
 
         await this.lobby.enter(this.network.ui.getStrings().logonSpots);
         if (this.game !== game || this.characters !== characters) return;
 
+        const target = this.returnTarget;
+        if (target?.busy) {
+            if (Date.now() >= target.expires) return this.cancelLogin();
+            const slot = characters.findIndex(c => c.charId === target.charId && c.name === target.name && !c.isDeletionMarked && c.deleteSeconds <= 0);
+            if (slot >= 0 && this.network.ui.getScreenCanvas().hasGlyphs(target.name)) return this.selectCharacter(slot);
+            this.clearReturn(); // changed roster: never substitute the last played or first character
+        }
         this.network.ui.showCharacters(characters);
         let lastUsed = characters.findIndex(character => character.isLastUsed);
 

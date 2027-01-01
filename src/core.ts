@@ -1,3 +1,4 @@
+import { isTouchMode } from "./touch/touch-mode";
 import { DECODE_CACHE_VERSION } from "./assets/decode-version";
 import RenderManager, { type HTMLViewportElement_T } from "./rendering/render-manager";
 import { BoxHelper } from "three";
@@ -5,29 +6,35 @@ import { BoxHelper } from "three";
 import AssetManager from "./assets/asset-manager";
 import runSectorPrecache, { preloadStartupSectors } from "./sector-precache";
 import GameManager from "./game/game-manager";
+import { detectSharedCache } from "./assets/decode-worker/shared-cache";
+import { shareCatalogs } from "./assets/decode-worker/decode-cache";
 import type { LoadSettings_T } from "@l2js/engine/contracts/config";
-import fetchAsset from "./assets/asset-source";
+import fetchAsset, { readsParts, setAssetParts } from "./assets/asset-source";
 import pickAssetSource from "./asset-source-picker";
 import { setLoadingProgress, hideLoadingProgress, loadingTexts } from "./loading-progress";
 import loginServer from "./network/login-server";
-import { initializeBrowserCapabilities } from "./browser";
+import { initializeBrowserCapabilities, isWebKit } from "./browser";
+import { warmParts } from "./assets/warm-parts";
 // import { ensureWasmInitialized } from "@l2js/core";
 
 
 
 
 export async function startCore(interactive: boolean = true): Promise<RenderManager | null> {
+    const sharedCache = detectSharedCache();
     await initializeBrowserCapabilities();
     // await ensureWasmInitialized();
 
-    if (globalThis.isSecureContext && "storage" in navigator && !await navigator.storage.persisted()) {
+    if (globalThis.isSecureContext && navigator.storage?.persist && navigator.storage.persisted && !await navigator.storage.persisted().catch(() => false)) {
         setLoadingProgress(null, loadingTexts.persistentStorage(), true, false);
-        document.querySelector<HTMLElement>(".storage-warning").hidden = await navigator.storage.persist();
+        const isPersistent = await navigator.storage.persist().catch(() => false);
         hideLoadingProgress();
+        document.querySelector<HTMLElement>(".storage-warning").hidden = isPersistent || isTouchMode(); // it would cover the loading picture of a phone
     }
 
     const startTime = performance.now();
 
+    await pickAssetSource();
     const loadSettings: LoadSettings_T = {
         helpersZoneBounds: false,
         batching: {
@@ -36,14 +43,16 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
         },
         cache: {
             enabled: true,
-            version: DECODE_CACHE_VERSION
+            version: DECODE_CACHE_VERSION,
+            shared: await sharedCache
         },
-        decodeWorkerPoolSize: 3, // num workers, 0 will run on main thread
+        decodeWorkerPoolSize: isTouchMode() ? 1 : 3, // num workers, 0 will run on main thread; every worker costs a phone 60 MB and more
         textures: "auto",
         loadTerrain: true,
         loadBaseModel: true,
         loadStaticModels: true,
         loadExtendedBoneInfluences: true,
+        loadCharacterLods: isTouchMode(),
         loadEmitters: true,
         loadAudio: true,
         _loadEmitterList: [],
@@ -99,11 +108,19 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
         ]
     } as const;
 
-    await pickAssetSource();
+    const shared = !!(loadSettings.cache && loadSettings.cache.shared);
+    const mobile = !!loginServer && isTouchMode();
+    const hostedParts = !!loginServer && readsParts();
+    setAssetParts(shared || hostedParts);
 
     if (new URLSearchParams(location.search).has("precacheSectors")) {
         await runSectorPrecache(loadSettings);
         return null;
+    }
+
+    if ((mobile || hostedParts) && !shared) {
+        loadSettings._packageCache = false;
+        void warmParts("start").then(() => { if (!isWebKit) void warmParts("common"); });
     }
 
     await preloadStartupSectors(loadSettings);
@@ -116,6 +133,11 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
     const assetManager = engine.getComponent("asset"), renderManager = engine.getComponent("render"), uiManager = engine.getComponent("ui");
 
     (global as any).renderManager = renderManager;
+
+    (global as any).shareCatalogs = () => shareCatalogs(loadSettings);
+    const shareLater = () => setTimeout(() => shareCatalogs(loadSettings).catch(error => console.warn("[core] failed to share the catalogs:", error)).finally(shareLater), 120000);
+
+    shareLater();
 
     const objectGroup = renderManager.objectGroup;
 
@@ -401,7 +423,8 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
 
     if (login) {
         await login;
-        if (interactive) await uiManager.addCharacterControls();
+        // The model inspector loads every race. Defer it until the debug drawer is opened.
+        if (interactive && !mobile) uiManager.deferCharacterControls();
         void engine.getComponent("gui").initializePlugins();
     }
     return renderManager;

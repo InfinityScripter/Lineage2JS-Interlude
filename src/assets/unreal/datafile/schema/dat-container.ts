@@ -5,7 +5,8 @@ const decoderASCF = new TextDecoder("windows-1252");
 const decoderUTF16 = new TextDecoder("utf-16");
 
 export function readUTF16(pkg: UEncodedFile): string {
-    return decoderUTF16.decode(pkg.read(pkg.read("uint32")));
+    const length = pkg.read("uint32");
+    return length ? decoderUTF16.decode(pkg.read(length)) : "";
 }
 
 export class ASCFType implements IDatContainerType {
@@ -19,12 +20,11 @@ export class ASCFType implements IDatContainerType {
         const isUnicode = count < 0;
         const terminatorSize = isUnicode ? 2 : 1;
         const byteLength = (Math.abs(count) - 1) * terminatorSize;
-        const view = pkg.read(byteLength);
-        const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+        const view = byteLength ? pkg.read(byteLength) : null;
 
         pkg.seek(terminatorSize);
 
-        return (isUnicode ? decoderUTF16 : decoderASCF).decode(bytes);
+        return view ? (isUnicode ? decoderUTF16 : decoderASCF).decode(view) : "";
     }
 }
 

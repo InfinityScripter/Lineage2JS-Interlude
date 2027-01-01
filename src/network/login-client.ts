@@ -2,8 +2,9 @@ import L2Socket from "./l2-socket";
 import { GameSocket } from "./game-socket";
 import PacketReader from "./packet-reader";
 import PacketWriter from "./packet-writer";
-import { L2Blowfish, LOGIN_STATIC_KEY, LOGIN_RSA_BLOCK_SIZE, buildLoginCredentials, encryptRSANoPadding, openLoginPacket, sealLoginPacket, unscrambleModulus } from "./l2-crypt";
+import { L2Blowfish, LOGIN_RSA_BLOCK_SIZE, LOGIN_SESSION_KEY_SIZE, buildLoginCredentials, encryptRSANoPadding, openInitPacket, openLoginPacket, sealLoginPacket, unscrambleModulus } from "./l2-crypt";
 import SystemMessage_T from "../nwindow/system-message";
+import { isTouchMode } from "../touch/touch-mode";
 
 const LOGIN_PROTOCOL_REVISION = 0xc621;
 const PING_SOCKET_KEEP_MS = 45000;
@@ -49,8 +50,10 @@ const LOGIN_FAIL_MESSAGES: Record<number, number[]> = { // NWindow 0x1006f1d0 On
 };
 
 export class LoginClient {
-    protected readonly socket = new L2Socket();
-    protected readonly blowfish = new L2Blowfish(LOGIN_STATIC_KEY);
+    // A password prompt can suspend the page during login. Keep the connection
+    // in the same kind of isolated worker as the game, but never replay login packets.
+    protected readonly socket = new L2Socket(isTouchMode() && typeof SharedWorker !== "undefined" ? url => new GameSocket(url, false) : undefined);
+    protected blowfish: L2Blowfish = null;
     protected readonly received: PacketReader[] = [];
     protected waiting: { resolve: (packet: PacketReader) => void, reject: (error: Error) => void } = null;
     protected failure: Error = null;
@@ -74,7 +77,10 @@ export class LoginClient {
 
     protected onPacket(body: Uint8Array) {
         if (this.isInitialized) openLoginPacket(this.blowfish, body);
-        else this.isInitialized = true;
+        else {
+            openInitPacket(body);
+            this.isInitialized = true;
+        }
 
         const packet = new PacketReader(body);
 
@@ -145,6 +151,9 @@ export class LoginClient {
         if (revision !== LOGIN_PROTOCOL_REVISION) throw new Error(`Unsupported login protocol revision 0x${revision.toString(16)}.`);
 
         const modulus = unscrambleModulus(init.b(LOGIN_RSA_BLOCK_SIZE));
+
+        init.skip(16); // GameGuard seeds
+        this.blowfish = new L2Blowfish(init.b(LOGIN_SESSION_KEY_SIZE).slice());
 
         this.send(new PacketWriter().c(LoginClientPacket_T.RequestAuthGG).d(this.sessionId).d(0).d(0).d(0).d(0));
         await this.expect(LoginServerPacket_T.GGAuth);
@@ -245,9 +254,7 @@ export class LoginClient {
         this.pingSockets.clear();
     }
 
-    public getGameServerUrl(server: GameServerInfo_T): string { // WS uses the login host and the advertised game port.
-        return `${this.url.protocol}//${this.url.hostname}:${server.port}${this.url.pathname}`;
-    }
+    public getGameServerUrl(_server: GameServerInfo_T): string { return new URL("game", this.url).href; }
 
     public async pingServers(onPing: (serverId: number, ping: number) => void) {
         for (const server of this.servers) {

@@ -5,6 +5,8 @@ import RangeAllocator from "../utils/range-allocator";
 const BONE_ATLAS_WIDTH = 1024;
 const BONES_PER_ROW = BONE_ATLAS_WIDTH / 4;
 const CLIP_ATLAS_WIDTH = 2048;
+const CLIP_CHUNK_ROWS = 64;
+const CLIP_CHUNK = CLIP_ATLAS_WIDTH * CLIP_CHUNK_ROWS;
 type ClipRange_T = { start: number, count: number, references: number, framerate: number };
 
 export const POSE_TRANSFORM = 0;
@@ -21,6 +23,38 @@ export function writePoseMatrix(matrix: Matrix4, target: Float32Array, offset: n
     target[offset + 12] = mode;
 }
 
+// RGBA float atlases are allocated in full on first use and after a context restore.
+export function uploadFloatRows(renderer: WebGLRenderer, texture: DataTexture, start: number, end: number): boolean {
+    const properties = renderer.properties.get(texture) as { __webglTexture: WebGLTexture };
+
+    if (!properties.__webglTexture) {
+        renderer.initTexture(texture);
+        return true;
+    }
+    if (end < 0) return false;
+
+    const { width, data } = texture.image;
+
+    bindFloatTexture(renderer, properties.__webglTexture);
+    writeFloatRows(renderer, width, start, end, data as Float32Array, start);
+    return false;
+}
+
+function bindFloatTexture(renderer: WebGLRenderer, texture: WebGLTexture): void {
+    const gl = renderer.getContext() as WebGL2RenderingContext, state = renderer.state as any;
+
+    state.bindTexture(gl.TEXTURE_2D, texture);
+    state.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    state.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    state.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+}
+
+function writeFloatRows(renderer: WebGLRenderer, width: number, start: number, end: number, data: Float32Array, dataRow: number): void {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, start, width, end - start + 1, gl.RGBA, gl.FLOAT, data, dataRow * width * 4);
+}
+
 export class BoneAtlas {
     protected pose: Float32Array;
     protected bind: Float32Array;
@@ -34,13 +68,12 @@ export class BoneAtlas {
     protected readonly quad: FullScreenQuad;
     protected dirtyStart: number = Infinity;
     protected dirtyEnd: number = -1;
-    protected clip: Float32Array;
-    protected clipTexture: DataTexture;
-    protected clipRows: number = 64;
-    protected readonly clipRanges = new RangeAllocator(CLIP_ATLAS_WIDTH * this.clipRows);
+    protected readonly clipChunks: Float32Array[] = [];
+    protected clipTexture: DataTexture = null;
+    protected clipSource: DataTexture = null; // the smaller texture whose rows the GPU still has to copy
+    protected readonly clipRanges = new RangeAllocator(CLIP_CHUNK);
     protected readonly cacheClips = new WeakMap<KeyframeTrack, ClipRange_T>();
-    protected clipDirtyStart: number = Infinity;
-    protected clipDirtyEnd: number = -1;
+    protected readonly clipDirtyRows: { start: number, end: number }[] = [];
 
     public constructor(rows: number = 64) {
 
@@ -131,19 +164,17 @@ export class BoneAtlas {
         this.quad = new FullScreenQuad(this.material);
 
         this.createTextures();
-        this.createClipTexture();
+        this.growClips(1);
     }
 
-    protected createClipTexture(): void {
-        const clip = new Float32Array(CLIP_ATLAS_WIDTH * this.clipRows * 4);
+    protected growClips(chunks: number): void {
+        for (let i = 0; i < chunks; i++) this.clipChunks.push(new Float32Array(CLIP_CHUNK * 4));
 
-        if (this.clip) {
-            clip.set(this.clip);
-            this.clipTexture.dispose();
-        }
+        if (this.clipSource) this.clipTexture.dispose(); // grew twice before a frame
+        else this.clipSource = this.clipTexture;
 
-        this.clip = clip;
-        this.clipTexture = new DataTexture(clip, CLIP_ATLAS_WIDTH, this.clipRows, RGBAFormat, FloatType);
+        this.clipTexture = new DataTexture(null, CLIP_ATLAS_WIDTH, this.clipChunks.length * CLIP_CHUNK_ROWS, RGBAFormat, FloatType);
+        this.clipTexture.source.dataReady = false; // only allocates, the rows come from the chunks
         this.clipTexture.needsUpdate = true;
         this.material.uniforms.clipMap.value = this.clipTexture;
     }
@@ -187,26 +218,33 @@ export class BoneAtlas {
         let start = this.clipRanges.allocate(count);
 
         if (start < 0) {
-            const previous = this.clipRows;
-
-            while ((this.clipRows - previous) * CLIP_ATLAS_WIDTH < count) this.clipRows *= 2;
-            this.createClipTexture();
-            this.clipRanges.grow(CLIP_ATLAS_WIDTH * this.clipRows);
+            this.growClips(Math.ceil(count / CLIP_CHUNK));
+            this.clipRanges.grow(this.clipChunks.length * CLIP_CHUNK);
             start = this.clipRanges.allocate(count);
         }
 
-        const size = track.getValueSize(), interpolant: THREE.Interpolant = (track as any).createInterpolant();
+        const size = track.getValueSize();
+        const interpolant: THREE.Interpolant = track.times.length === count ? null : (track as any).createInterpolant();
 
         for (let frame = 0; frame <= lastFrame; frame++) {
-            const value = track.times.length === count ? track.values.subarray(frame * size, frame * size + size) : interpolant.evaluate(frame / framerate);
-
-            for (let i = 0; i < size; i++) this.clip[(start + frame) * 4 + i] = value[i];
+            const values = interpolant ? interpolant.evaluate(frame / framerate) : track.values;
+            const offset = interpolant ? 0 : frame * size;
+            const chunk = this.clipChunks[Math.floor((start + frame) / CLIP_CHUNK)], texel = (start + frame) % CLIP_CHUNK * 4;
+            for (let i = 0; i < size; i++) chunk[texel + i] = values[offset + i];
         }
 
         this.cacheClips.set(track, { start, count, references: 1, framerate });
-        this.clipDirtyStart = Math.min(this.clipDirtyStart, Math.floor(start / CLIP_ATLAS_WIDTH));
-        this.clipDirtyEnd = Math.max(this.clipDirtyEnd, Math.floor((start + count - 1) / CLIP_ATLAS_WIDTH));
+        this.markClipRows(Math.floor(start / CLIP_ATLAS_WIDTH), Math.floor((start + count - 1) / CLIP_ATLAS_WIDTH));
         return start;
+    }
+
+    protected markClipRows(start: number, end: number): void { // a freed hole and the tail can lie megabytes apart
+        const last = this.clipDirtyRows[this.clipDirtyRows.length - 1];
+
+        if (last && start <= last.end + 1 && end >= last.start - 1) {
+            last.start = Math.min(last.start, start);
+            last.end = Math.max(last.end, end);
+        } else this.clipDirtyRows.push({ start, end });
     }
 
     public releaseClip(track: KeyframeTrack): void {
@@ -259,33 +297,54 @@ export class BoneAtlas {
         if (last > this.dirtyEnd) this.dirtyEnd = last;
     }
 
-    public hasCurrentTexture(): boolean { return this.dirtyEnd < 0 && this.clipDirtyEnd < 0; }
+    public hasCurrentTexture(): boolean { return this.dirtyEnd < 0 && !this.clipDirtyRows.length && !this.clipSource; }
 
-    protected uploadRows(renderer: WebGLRenderer, texture: DataTexture, data: Float32Array, width: number, start: number, end: number): boolean {
-        const properties = renderer.properties.get(texture) as { __webglTexture: WebGLTexture };
+    protected uploadClips(renderer: WebGLRenderer): void {
+        const getHandle = (texture: DataTexture) => (renderer.properties.get(texture) as { __webglTexture: WebGLTexture }).__webglTexture;
 
-        if (!properties.__webglTexture) { // first use, atlas growth or a restored context
-            renderer.initTexture(texture);
-            return true;
+        if (!getHandle(this.clipTexture)) {
+            const source = this.clipSource && getHandle(this.clipSource);
+
+            renderer.initTexture(this.clipTexture);
+            if (source) this.copyClips(renderer, source, getHandle(this.clipTexture));
+            else { // the first frame or a restored context
+                this.clipDirtyRows.length = 0;
+                this.clipDirtyRows.push({ start: 0, end: this.clipChunks.length * CLIP_CHUNK_ROWS - 1 });
+            }
         }
-        if (end < 0) return false;
+        if (this.clipSource) {
+            this.clipSource.dispose();
+            this.clipSource = null;
+        }
+        if (!this.clipDirtyRows.length) return;
 
+        bindFloatTexture(renderer, getHandle(this.clipTexture));
+        for (const { start, end } of this.clipDirtyRows)
+            for (let row = start; row <= end;) {
+                const chunkRow = row % CLIP_CHUNK_ROWS, last = Math.min(end, row - chunkRow + CLIP_CHUNK_ROWS - 1);
+
+                writeFloatRows(renderer, CLIP_ATLAS_WIDTH, row, last, this.clipChunks[(row - chunkRow) / CLIP_CHUNK_ROWS], chunkRow);
+                row = last + 1;
+            }
+        this.clipDirtyRows.length = 0;
+    }
+
+    protected copyClips(renderer: WebGLRenderer, source: WebGLTexture, target: WebGLTexture): void {
         const gl = renderer.getContext() as WebGL2RenderingContext, state = renderer.state as any;
+        const framebuffer = gl.createFramebuffer(), previous = renderer.getRenderTarget();
 
-        state.bindTexture(gl.TEXTURE_2D, properties.__webglTexture);
-        state.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        state.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-        state.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, start, width, end - start + 1, gl.RGBA, gl.FLOAT, data, start * width * 4);
-        return false;
+        state.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, source, 0);
+        state.bindTexture(gl.TEXTURE_2D, target);
+        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, CLIP_ATLAS_WIDTH, this.clipSource.image.height);
+        renderer.setRenderTarget(previous, renderer.getActiveCubeFace(), renderer.getActiveMipmapLevel());
+        gl.deleteFramebuffer(framebuffer);
     }
 
     public upload(renderer: WebGLRenderer): boolean {
-        this.uploadRows(renderer, this.clipTexture, this.clip, CLIP_ATLAS_WIDTH, this.clipDirtyStart, this.clipDirtyEnd);
-        this.clipDirtyStart = Infinity;
-        this.clipDirtyEnd = -1;
+        this.uploadClips(renderer);
 
-        if (this.uploadRows(renderer, this.poseTexture, this.pose, BONE_ATLAS_WIDTH, this.dirtyStart, this.dirtyEnd)) {
+        if (uploadFloatRows(renderer, this.poseTexture, this.dirtyStart, this.dirtyEnd)) {
             this.dirtyStart = 0;
             this.dirtyEnd = this.rows - 1;
         } else if (this.dirtyEnd < 0) return true;

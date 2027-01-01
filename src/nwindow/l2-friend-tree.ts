@@ -22,6 +22,7 @@ export class L2FriendTree {
 
     public constructor(protected readonly layer: NDomLayer, parent: HTMLElement, x = 8, y = 45) {
         this.element = layer.scrollPane(parent, x, y, 240, 270, 15, true);
+        this.element.dataset.step = "45"; // one wheel notch
         this.element.setAttribute("role", "tree");
         this.element.setAttribute("aria-label", layer.getManager().getSysString(SysString_T.ChatWithFriends));
         const setScroll = this.element.setScroll;

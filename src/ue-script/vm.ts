@@ -80,7 +80,7 @@ type ObjectName_T = { names: Map<string, WeakRef<ScriptHost_T>>, name: string, o
 type ScriptObjectClasses_T = { parents: Map<string, string | null>, aliases: Map<string, string>, vm?: WeakRef<UnScriptVM> };
 type ScriptResource_T = ScriptHost_T & { isScriptResource: true, scriptObjectPath: string };
 
-export type ScriptLevelActors_T = { getFirstDynamicActor(): number, getLevelActorCount(): number, getLevelActor(index: number): ScriptHost_T | null, addLevelActor(actor: ScriptHost_T): void, removeLevelActor(actor: ScriptHost_T): void };
+export type ScriptLevelActors_T = { getFirstDynamicActor(): number, getLevelActorCount(): number, getLevelActor(index: number, iteratorClass?: string): ScriptHost_T | null, addLevelActor(actor: ScriptHost_T): void, removeLevelActor(actor: ScriptHost_T): void };
 export type ScriptTraceQuery_T = { sourceActor: ScriptHost_T, start: Vector3Arr, end: Vector3Arr, extent: Vector3Arr, traceActors: boolean, material: boolean };
 export type ScriptTraceResult_T = { actor: ScriptHost_T, location: Vector3Arr, normal: Vector3Arr, material: ScriptValue_T };
 export type ScriptLevel_T = ScriptLevelActors_T & { singleLineCheck(query: ScriptTraceQuery_T): ScriptTraceResult_T | null };
@@ -302,19 +302,18 @@ function getProperties(host: ScriptHost_T): ScriptProperties_T {
 }
 
 function findPropertyKey(properties: ScriptProperties_T, id: string): string | null {
+    if (properties instanceof Map ? properties.has(id) : id in properties) return id;
     const name = getFieldName(id);
 
     if (properties instanceof Map) {
-        if (properties.has(id)) return id;
-        if (properties.has(name)) return name;
+        if (name !== id && properties.has(name)) return name;
 
         const lowerId = id.toLowerCase(), lowerName = name.toLowerCase();
 
         for (const key of properties.keys())
             if (key.toLowerCase() === lowerId || key.toLowerCase() === lowerName) return key;
     } else {
-        if (id in properties) return id;
-        if (name in properties) return name;
+        if (name !== id && name in properties) return name;
 
         const lowerId = id.toLowerCase(), lowerName = name.toLowerCase();
 
@@ -433,15 +432,14 @@ export function setProperty(host: ScriptHost_T, id: string, value: ScriptValue_T
     }
 
     const properties = getProperties(host);
-    const name = getFieldName(id);
-    const key = findPropertyKey(properties, id);
+    const key = findPropertyKey(properties, id) ?? getFieldName(id);
 
     if (properties instanceof Map) {
-        properties.set(key ?? name, value);
+        properties.set(key, value);
         return;
     }
 
-    properties[key ?? name] = value;
+    properties[key] = value;
 }
 
 function getArrayStructMemberIndex(id: string): number {
@@ -516,6 +514,14 @@ export function isScriptSlot(value: ScriptArgument_T): value is ScriptSlot_T {
     return value !== null && typeof value === "object" && "get" in value && "set" in value;
 }
 
+// Out parameters can outlive the call. Share the accessors, never the receiver.
+class PropertySlot implements ScriptSlot_T {
+    public constructor(private readonly context: ScriptHost_T, private readonly id: string, public readonly arrayElementDefault?: ScriptValue_T) {}
+
+    public get(): ScriptValue_T { return getProperty(this.context, this.id); }
+    public set(value: ScriptValue_T): void { setProperty(this.context, this.id, value); }
+}
+
 class ScriptExecutor {
     protected readonly vm: UnScriptVM;
     protected readonly frame: ScriptFrame_T;
@@ -546,6 +552,27 @@ class ScriptExecutor {
         return entry.value;
     }
 
+    protected readLocal(name: string, id: string): ScriptValue_T {
+        const { locals, fn } = this.frame;
+        if (!locals.has(name)) {
+            const property = fn.fields.find(field => field.name === name);
+
+            if (!property || property.zeroValue === undefined) throw new Error(`Missing local zero storage '${id}'.`);
+            locals.set(name, cloneScriptValue(property.zeroValue) as ScriptValue_T);
+        }
+        const value = locals.get(name);
+
+        return isScriptSlot(value) ? value.get() : value;
+    }
+
+    protected variableContext(opcode: number): ScriptHost_T {
+        const context = this.frame.context;
+
+        return opcode === ExprToken_T.DefaultVariable && !context.isClassDefaultObject
+            ? (cacheStateFrames.get(context)?.vm || this.vm).getDefaultObject(context.scriptClassId)
+            : context;
+    }
+
     protected evalLValue(): ScriptSlot_T {
         const entry = this.next();
         const opcode = entry.value as number;
@@ -557,17 +584,7 @@ class ScriptExecutor {
 
                 return {
                     arrayElementDefault: field.arrayElementDefault,
-                    get: () => {
-                        if (!this.frame.locals.has(name)) {
-                            const property = this.frame.fn.fields.find(field => field.name === name);
-
-                            if (!property || property.zeroValue === undefined) throw new Error(`Missing local zero storage '${id}'.`);
-                            this.frame.locals.set(name, cloneScriptValue(property.zeroValue) as ScriptValue_T);
-                        }
-                        const value = this.frame.locals.get(name);
-
-                        return isScriptSlot(value) ? value.get() : value;
-                    },
+                    get: () => this.readLocal(name, id),
                     set: value => {
                         const current = this.frame.locals.get(name);
 
@@ -579,15 +596,7 @@ class ScriptExecutor {
             case ExprToken_T.InstanceVariable:
             case ExprToken_T.DefaultVariable: {
                 const field = this.next(), id = field.value as string;
-                const context = opcode === ExprToken_T.DefaultVariable && !this.frame.context.isClassDefaultObject
-                    ? (cacheStateFrames.get(this.frame.context)?.vm || this.vm).getDefaultObject(this.frame.context.scriptClassId)
-                    : this.frame.context;
-
-                return {
-                    arrayElementDefault: field.arrayElementDefault,
-                    get: () => getProperty(context, id),
-                    set: value => { setProperty(context, id, value); }
-                };
+                return new PropertySlot(this.variableContext(opcode), id, field.arrayElementDefault);
             }
             case ExprToken_T.BoolVariable:
                 return this.evalLValue();
@@ -759,9 +768,11 @@ class ScriptExecutor {
             const slot = this.evalLValue();
             const args = this.readArguments();
             const previous = slot.get();
-            const value = this.vm.invokeNative(this.frame.self, this.frame.context, index, entry.tokenName || `Native${index}`, [previous, ...args]);
+            const skipWrite = index === NativeFunctionIndex_T.DivideEqual_ByteByte && args[0] === 0;
+            args.unshift(previous);
+            const value = this.vm.invokeNative(this.frame.self, this.frame.context, index, entry.tokenName || `Native${index}`, args);
 
-            if (index !== NativeFunctionIndex_T.DivideEqual_ByteByte || args[0] !== 0) slot.set(value);
+            if (!skipWrite) slot.set(value);
             return postAssignmentNatives.has(index) ? previous : value;
         }
 
@@ -810,7 +821,7 @@ class ScriptExecutor {
                         const level = getLevelActors(context);
 
                         if (index >= level.getLevelActorCount()) break;
-                        actor = level.getLevelActor(index++);
+                        actor = level.getLevelActor(index++, baseClass);
                     } else {
                         const touching = getProperty(context, "Touching") as ScriptHost_T[];
 
@@ -853,7 +864,8 @@ class ScriptExecutor {
 
     protected readArguments(fn: IScriptFunctionDecodeInfo = null, context: ScriptHost_T = this.frame.context, nativeIndex: number = fn ? fn.nativeIndex : 0): ScriptArgument_T[] {
         const args = new Array<ScriptArgument_T>();
-        const fields = fn ? fn.fields.filter(field => field.flags & CPF_Parm && !(field.flags & CPF_ReturnParm)) : null;
+        const fields = fn?.fields;
+        let nextField = 0;
         const isSpawn = nativeIndex === NativeFunctionIndex_T.Spawn;
         const isScript = fn && fn.nativeIndex === 0 && !(fn.flags & FUNC_Native);
 
@@ -871,7 +883,13 @@ class ScriptExecutor {
                 return args;
             }
 
-            const field = fields && fields[args.length];
+            // Walk the signature once without copying its parameter list for each call.
+            while (fields && nextField < fields.length) {
+                const flags = fields[nextField].flags;
+                if (flags & CPF_Parm && !(flags & CPF_ReturnParm)) break;
+                nextField++;
+            }
+            const field = fields?.[nextField++];
 
             const isTransform = isSpawn && (args.length === 3 || args.length === 4);
             const fallback = isTransform ? cloneScriptValue(getProperty(context, args.length === 3 ? "Location" : "Rotation")) : undefined;
@@ -993,9 +1011,16 @@ class ScriptExecutor {
         const opcode = entry.value as number;
 
         switch (opcode) {
-            case ExprToken_T.LocalVariable:
+            // Only assignments and out parameters need a writable slot.
+            case ExprToken_T.LocalVariable: {
+                const id = this.next().value as string;
+                return this.readLocal(getFieldName(id), id);
+            }
             case ExprToken_T.InstanceVariable:
-            case ExprToken_T.DefaultVariable: return this.evalLValueFromEntry(entry).get();
+            case ExprToken_T.DefaultVariable: {
+                const id = this.next().value as string;
+                return getProperty(this.variableContext(opcode), id);
+            }
             case ExprToken_T.StructMember: {
                 const id = this.next().value as string;
                 const value = this.evalToken() ?? createDefaultArrayStruct(id);
@@ -1156,12 +1181,6 @@ class ScriptExecutor {
                 return undefined;
             default: throw new Error(`UnrealScript '${this.frame.fn.id}' does not implement opcode '0x${opcode.toString(16)}' at '${entry.virtualOffset}'`);
         }
-    }
-
-    protected evalLValueFromEntry(_entry: IScriptBytecodeEntryDecodeInfo): ScriptSlot_T {
-        this.pc--;
-
-        return this.evalLValue();
     }
 
     public run(): ScriptValue_T {
@@ -1775,27 +1794,19 @@ export class UnScriptVM implements IEngineComponent<GameManager> {
     }
 
     protected initializeHostDefaults(host: ScriptHost_T): void {
-        const classes = new Array<IScriptClassDecodeInfo>();
-        let cls = this.library.scriptClasses[host.scriptClassId];
+        const rootClass = this.library.scriptClasses[host.scriptClassId];
 
-        if (!cls) throw new Error(`UnrealScript class '${host.scriptClassId}' is not in the decode library`);
-
-        while (cls) {
-            classes.push(cls);
-            if (!cls.superClassId) break;
-
-            cls = this.library.scriptClasses[cls.superClassId];
-        }
+        if (!rootClass) throw new Error(`UnrealScript class '${host.scriptClassId}' is not in the decode library`);
 
         const properties = getProperties(host);
-        const defaultObject = !host.isClassDefaultObject && UnScriptVM.config && classes[0].classFlags & EClassFlags_T.CLASS_Config ? this.getDefaultObject(classes[0].id) : cacheDefaultObjects.get(classes[0]);
+        const defaultObject = !host.isClassDefaultObject && UnScriptVM.config && rootClass.classFlags & EClassFlags_T.CLASS_Config ? this.getDefaultObject(rootClass.id) : cacheDefaultObjects.get(rootClass);
         let layout = "";
 
-        if (properties instanceof Map) for (const [key, value] of properties) layout += value === null ? `${key}\0!` : `${key}\0`;
+        if (properties instanceof Map) for (const key of properties.keys()) layout += properties.get(key) === null ? `${key}\0!` : `${key}\0`;
         else for (const key of Object.keys(properties)) layout += properties[key] === null ? `${key}\0!` : `${key}\0`;
 
-        let cacheLayouts = cacheHostDefaults.get(classes[0]);
-        if (!cacheLayouts) cacheHostDefaults.set(classes[0], cacheLayouts = new Map());
+        let cacheLayouts = cacheHostDefaults.get(rootClass);
+        if (!cacheLayouts) cacheHostDefaults.set(rootClass, cacheLayouts = new Map());
 
         const replay = defaultObject ? null : cacheLayouts.get(layout); // the defaults pass only depends on the class chain and the initial keys and nulls
 
@@ -1808,6 +1819,15 @@ export class UnScriptVM implements IEngineComponent<GameManager> {
                 else properties[key] = initialized;
             }
             return;
+        }
+
+        const classes = new Array<IScriptClassDecodeInfo>();
+        let cls = rootClass;
+        while (cls) {
+            classes.push(cls);
+            if (!cls.superClassId) break;
+
+            cls = this.library.scriptClasses[cls.superClassId];
         }
 
         const recorded: HostDefault_T[] = [];
@@ -2920,26 +2940,27 @@ export class UnScriptVM implements IEngineComponent<GameManager> {
             return hit ? hit.actor : null;
         }
 
-        if (name.toLowerCase() === "getpropertytext") return this.getPropertyText(context, args[0] as string);
-        if (name.toLowerCase() === "setpropertytext") return this.setPropertyText(context, args[0] as string, args[1] as string) as undefined;
-        if (name.toLowerCase() === "findobject") return this.findObject(args[0] as string, args[1] as string, context);
-        if (name.toLowerCase() === "localize") return this.localize(args[0] as string, args[1] as string, args[2] as string);
-        if (name.toLowerCase() === "saveconfig" || index === NativeFunctionIndex_T.SaveConfig) return this.saveConfig(context) as undefined;
-        if (name.toLowerCase() === "resetconfig") return this.resetConfig(context) as undefined;
-        if (name.toLowerCase() === "staticsaveconfig") {
+        const lowerName = name.toLowerCase();
+        if (lowerName === "getpropertytext") return this.getPropertyText(context, args[0] as string);
+        if (lowerName === "setpropertytext") return this.setPropertyText(context, args[0] as string, args[1] as string) as undefined;
+        if (lowerName === "findobject") return this.findObject(args[0] as string, args[1] as string, context);
+        if (lowerName === "localize") return this.localize(args[0] as string, args[1] as string, args[2] as string);
+        if (lowerName === "saveconfig" || index === NativeFunctionIndex_T.SaveConfig) return this.saveConfig(context) as undefined;
+        if (lowerName === "resetconfig") return this.resetConfig(context) as undefined;
+        if (lowerName === "staticsaveconfig") {
             const script = typeof (context as any).findComponent === "function" ? (context as any).findComponent("script") : null;
             const vm = cacheStateFrames.get(context)?.vm || (script ? script.getVM() as UnScriptVM : this);
 
             return vm.saveConfig(vm.getDefaultObject(context.scriptClassId)) as undefined;
         }
 
-        if (name.toLowerCase() === "getenum") {
+        if (lowerName === "getenum") {
             const names = typeof args[0] === "string" ? this.enumsById.get(args[0].toLowerCase()) : null, index = args[1] as number;
 
             return names && index >= 0 && index < names.length ? names[index] : "None";
         }
 
-        if (name.toLowerCase() === "onlyaffectpawns") {
+        if (lowerName === "onlyaffectpawns") {
             const value = !!args[0];
 
             if (!getProperty(context, "bCollideActors") || value === !!getProperty(context, "bOnlyAffectPawns")) return undefined;
@@ -3021,7 +3042,7 @@ export class UnScriptVM implements IEngineComponent<GameManager> {
             return frame && frame.node ? frame.node.name : "None";
         }
 
-        if (name.toLowerCase() === "dynamicloadobject") {
+        if (lowerName === "dynamicloadobject") {
             const path = this.resolveConfigName(args[0] as string);
 
             if (path === null) return null;

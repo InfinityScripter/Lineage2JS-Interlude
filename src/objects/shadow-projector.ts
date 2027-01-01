@@ -1,5 +1,5 @@
-import { expandBillboardBounds } from "./static-mesh-lod";
-import { Box3, Camera, Color, CubeTexture, CustomBlending, DataTexture, FramebufferTexture, FrontSide, InstancedBufferGeometry, LinearFilter, LinearMipmapLinearFilter, Material, Matrix3, Matrix4, Mesh, MeshBasicMaterial, NoBlending, Object3D, OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor, Texture, Uniform, Vector2, Vector3, WebGLRenderTarget, ZeroFactor } from "three";
+import { expandBillboardBounds, getBillboards } from "./static-mesh-lod";
+import { Box3, Camera, Color, CubeTexture, CustomBlending, DataTexture, FrontSide, Frustum, InstancedBufferGeometry, LinearFilter, LinearMipmapLinearFilter, Material, Matrix3, Matrix4, Mesh, MeshBasicMaterial, NoBlending, Object3D, OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PerspectiveCamera, PlaneGeometry, RGBAFormat, Scene, ShaderMaterial, SrcAlphaFactor, Texture, Uniform, Vector2, Vector3, WebGLRenderTarget, ZeroFactor } from "three";
 import GLOBAL_UNIFORMS from "../materials/global-uniforms";
 import { sinRotator } from "@l2js/engine/utils/rotator";
 import type BaseActor from "../base-actor";
@@ -9,7 +9,8 @@ import type PawnMesh from "./pawn-mesh";
 import type LocalSpaceSkeleton from "./local-space-skeleton";
 import type MeshStaticMaterial from "../materials/mesh-static-material/mesh-static-material";
 import type MeshTerrainMaterial from "../materials/mesh-terrain-material/mesh-terrain-material";
-import type { BatchRenderGroup_T } from "./lit-actor";
+import type { BatchGroup_T, BatchRenderGroup_T } from "./lit-actor";
+import type CollidingMesh from "./colliding-mesh";
 
 const near = 10;
 const far = 65536;
@@ -24,6 +25,8 @@ const LIGHT_DISTANCE = 22 * LIGHT_DISTANCE_SCALE;
 const SHADOW_SIZE = 256;
 const VECTOR_ROTATION_SCALE = 32767.5 / Math.PI;
 const SHADOW_POOL_SIZE = 20; // UShadowBitmapMaterial::Get 0x93ec08..0x93ec51 reuses targets modulo20.
+const SHARP_SHADOWS = 8; // the first casters redraw their silhouette every frame, a crowd behind them takes turns
+const CROWD_SHADOW_TIME = 33;
 
 const BLUR_VERTEX = `
 varying vec2 vUv;
@@ -48,9 +51,7 @@ void main() {
 }`;
 
 
-type PawnProjector_T = { actor: BaseActor, origin: Vector3, matrix: Matrix4, view: Matrix4, projection: Matrix4, normals: Matrix3, bounds: Box3, depth: Vector2, opacity: number, fov: number, slot: number, revision: number, frame: number };
-type ShadowTarget_T = { target: WebGLRenderTarget, revision: number };
-type ShadowTexture_T = { texture: FramebufferTexture, frame: number };
+type PawnProjector_T = { actor: BaseActor, origin: Vector3, matrix: Matrix4, view: Matrix4, projection: Matrix4, normals: Matrix3, viewNormals: Matrix3, normalStamp: number, bounds: Box3, volume: Frustum, depth: Vector2, opacity: number, fov: number, target: WebGLRenderTarget, frame: number, interval: number, drawnFrame: number, drawnDepth: number };
 type ReceiverMaterial_T = { material: ShaderMaterial, version: number, instanced?: ShaderMaterial };
 type ReceiverBounds_T = { geometry: THREE.BufferGeometry, position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, index: THREE.BufferAttribute, positionVersion: number, indexVersion: number, start: number, count: number, bounds: Box3 };
 
@@ -64,6 +65,7 @@ const tmpLeft = new Vector3();
 const tmpCorner = new Vector3();
 const tmpRay = new Vector3();
 const tmpReceiverBounds = new Box3();
+const identityMatrix = new Matrix4();
 const tmpNormalMatrix = new Matrix3();
 const arrSwappedObjects: Mesh[] = [];
 const arrSwappedMaterials: (Material | Material[])[] = [];
@@ -71,7 +73,10 @@ const arrHiddenAttachments: Object3D[] = [];
 const arrTraverse: Object3D[] = [];
 const arrPawnMeshes: PawnMesh[] = [];
 const arrPausedSkeletons: LocalSpaceSkeleton[] = [];
-const arrReceiverProjectors: number[] = [];
+const arrReceiverProjectors: PawnProjector_T[] = [];
+const arrReceiverElements: BatchGroup_T[] = [];
+const tmpElementBounds = new Box3();
+const elementRange = { start: 0, count: 0, materialIndex: 0 };
 
 export class ShadowProjector {
     public readonly target = new WebGLRenderTarget(SHADOW_SIZE, SHADOW_SIZE, { minFilter: LinearFilter, magFilter: LinearFilter, format: RGBAFormat, depthBuffer: false });
@@ -83,9 +88,10 @@ export class ShadowProjector {
     protected readonly camera = new PerspectiveCamera();
     protected readonly silhouette = new MeshBasicMaterial({ color: 0x000000 });
     public readonly attenuation = createAttenuationCube();
-    protected readonly targets: ShadowTarget_T[] = [];
-    protected readonly shadowTextures: ShadowTexture_T[] = [];
+    protected readonly freeTargets: WebGLRenderTarget[] = [];
+    protected readonly owners = new Set<PawnProjector_T>();
     protected readonly projectors: PawnProjector_T[] = [];
+    protected readonly castersBounds = new Box3();
     protected readonly cacheProjectors = new WeakMap<BaseActor, PawnProjector_T>();
     protected readonly cacheReceivers = new WeakMap<ShaderMaterial, ReceiverMaterial_T>();
     protected readonly cacheExtendedReceivers = new WeakMap<ShaderMaterial, ReceiverMaterial_T>();
@@ -94,15 +100,15 @@ export class ShadowProjector {
     protected readonly receiverMeshes = new WeakSet<Mesh>();
     protected readonly lastFocusPosition = new Vector3();
     protected readonly lastLightDirection = new Vector3();
+    private readonly viewBasis = new Matrix3();
+    private normalStamp = 0;
     protected readonly lastCasters: Object3D[] = [];
     protected readonly cacheSilhouetteMaterials = new WeakMap<Material[], Material[]>();
-    protected nextTarget = 0;
     protected frame = 0;
     protected renderingShadow = false;
     protected extendedShadows = false;
 
     public constructor() {
-        this.targets.push({ target: this.target, revision: 0 });
         this.camera.matrixAutoUpdate = this.camera.matrixWorldAutoUpdate = false;
         GLOBAL_UNIFORMS.shadowMap.value = this.target.texture;
         GLOBAL_UNIFORMS.shadowDarkness.value = 1;
@@ -150,12 +156,14 @@ export class ShadowProjector {
 
     public setExtendedShadows(extended: boolean): void { this.extendedShadows = extended; }
 
-    public update(_renderer: THREE.WebGLRenderer, focus: Object3D, casters: Iterable<Object3D>, lightDirection: Vector3, largeCasters?: ReadonlySet<Object3D>, target?: Object3D, extended = false, opacities?: ReadonlyMap<BaseActor, number>): void {
+    public update(_renderer: THREE.WebGLRenderer, focus: Object3D, casters: Iterable<Object3D>, lightDirection: Vector3, largeCasters?: ReadonlySet<Object3D>, target?: Object3D, extended = false, opacities?: ReadonlyMap<BaseActor, number>, frameTime = 1000 / 60): void {
         this.frame++;
+        this.normalStamp++;
         focus.getWorldPosition(tmpFocusPos);
         this.lastFocusPosition.copy(tmpFocusPos);
         this.lastLightDirection.copy(lightDirection);
         this.lastCasters.length = this.projectors.length = 0;
+        this.castersBounds.makeEmpty();
 
         for (const object of casters) {
             const largeShadow = largeCasters?.has(object);
@@ -169,19 +177,37 @@ export class ShadowProjector {
 
             let projector = this.cacheProjectors.get(actor);
             if (!projector) {
-                projector = { actor, origin: new Vector3(), matrix: new Matrix4(), view: new Matrix4(), projection: new Matrix4(), normals: new Matrix3(), bounds: new Box3(), depth: new Vector2(), opacity: 1, fov: 0, slot: -1, revision: -1, frame: -1 };
+                projector = { actor, origin: new Vector3(), matrix: new Matrix4(), view: new Matrix4(), projection: new Matrix4(), normals: new Matrix3(), viewNormals: new Matrix3(), normalStamp: -1, bounds: new Box3(), volume: new Frustum(), depth: new Vector2(), opacity: 1, fov: 0, target: null, frame: -1, interval: 1, drawnFrame: 0, drawnDepth: 0 };
                 this.cacheProjectors.set(actor, projector);
             }
 
             projector.opacity = opacities?.get(actor) ?? 1;
+            projector.interval = Math.max(1, Math.round(Math.min(Math.floor(this.projectors.length / SHARP_SHADOWS), 2) * CROWD_SHADOW_TIME / frameTime));
+            projector.frame = this.frame;
             this.updateProjection(projector, lightDirection);
             this.lastCasters.push(actor);
             this.projectors.push(projector);
+            this.castersBounds.union(projector.bounds);
         }
 
-        const retained = this.projectors.length > SHADOW_POOL_SIZE ? this.projectors.length : 0;
-        while (this.shadowTextures.length > retained) this.shadowTextures.pop().texture.dispose();
+        this.assignTargets();
         GLOBAL_UNIFORMS.shadowActive.value = this.projectors.length ? 1 : 0;
+    }
+
+    protected assignTargets(): void {
+        for (const projector of this.owners) {
+            if (projector.frame === this.frame) continue;
+            this.freeTargets.push(projector.target);
+            projector.target = null;
+            this.owners.delete(projector);
+        }
+        for (const projector of this.projectors) {
+            if (projector.target) continue;
+            projector.target = this.freeTargets.pop() || this.target.clone();
+            projector.drawnDepth = 0;
+            this.owners.add(projector);
+        }
+        while (this.freeTargets.length && this.freeTargets.length + this.owners.size > SHADOW_POOL_SIZE) this.freeTargets.pop().dispose();
     }
 
     protected updateProjection(projector: PawnProjector_T, lightDirection: Vector3): void {
@@ -214,6 +240,15 @@ export class ShadowProjector {
         const v = tmpRay.copy(tmpUp).multiplyScalar(-factor).addScaledVector(tmpDirection, 0.5);
         const d = tmpDirection;
         projector.matrix.set(u.x, u.y, u.z, -u.dot(origin), v.x, v.y, v.z, -v.dot(origin), d.x, d.y, d.z, -d.dot(origin), 0, 0, 0, 1);
+        // The receiver shader discards every point outside these planes. Under a slanted light they leave most of the box empty.
+        const planes = projector.volume.planes;
+        planes[0].normal.copy(u);
+        planes[1].normal.copy(d).sub(u);
+        planes[2].normal.copy(v);
+        planes[3].normal.copy(d).sub(v);
+        planes[4].normal.copy(d);
+        planes[5].normal.copy(d).negate();
+        for (const plane of planes) plane.constant = -plane.normal.dot(origin);
         projector.normals.set(u.x / u.length(), u.y / u.length(), u.z / u.length(), v.x / v.length(), v.y / v.length(), v.z / v.length(), -d.x, -d.y, -d.z);
         // FCameraSceneNode::UpdateMatrices uses inverse angles before SinTab quantization (Engine10615900).
         const cameraSp = sinRotator(-pitch), cameraCp = sinRotator(16384 - pitch), cameraSy = sinRotator(-yaw), cameraCy = sinRotator(16384 - yaw);
@@ -244,6 +279,8 @@ export class ShadowProjector {
         projector.projection.set(f, 0, -1 / SHADOW_SIZE, 0, 0, f, 1 / SHADOW_SIZE, 0, 0, 0, 1 - 2 * zScale, 2 * zOffset, 0, 0, -1, 0);
         const farOffset = lightDistance / (Math.cos(halfAngle) * Math.sqrt(1 + 2 * tangent * tangent));
         projector.depth.set(nearDepth, lightDistance + farOffset);
+        planes[4].constant -= projector.depth.x;
+        planes[5].constant += projector.depth.y;
         projector.bounds.makeEmpty();
         for (let y = -1; y <= 1; y += 2) for (let x = -1; x <= 1; x += 2) {
             tmpCorner.copy(root).addScaledVector(tmpLeft, halfSize * x).addScaledVector(tmpUp, halfSize * y);
@@ -251,74 +288,89 @@ export class ShadowProjector {
             projector.bounds.expandByPoint(tmpRay);
             projector.bounds.expandByPoint(tmpCorner.lerp(origin, 1 - nearDepth / lightDistance));
         }
-        projector.frame = -1;
     }
 
-    protected getShadowTarget(renderer: THREE.WebGLRenderer, projector: PawnProjector_T): WebGLRenderTarget {
-        if (projector.frame === this.frame && this.targets[projector.slot].revision === projector.revision) return this.targets[projector.slot].target;
-        const index = this.nextTarget;
-        this.nextTarget = (index + 1) % SHADOW_POOL_SIZE;
-        let slot = this.targets[index];
-        if (!slot) {
-            const target = this.target.clone();
-            slot = { target, revision: 0 };
-            this.targets.push(slot);
-        }
+    protected getShadowTexture(renderer: THREE.WebGLRenderer, projector: PawnProjector_T): Texture {
+        // The projection follows its caster every frame, only the silhouette waits for its turn.
+        if (projector.drawnDepth === projector.depth.y && this.frame - projector.drawnFrame < projector.interval) return projector.target.texture;
+
         this.camera.matrixWorldInverse.copy(projector.view);
         this.camera.matrixWorld.copy(projector.view).invert();
         this.camera.matrix.copy(this.camera.matrixWorld);
         this.camera.projectionMatrix.copy(projector.projection);
         this.camera.projectionMatrixInverse.copy(projector.projection).invert();
-        this.renderShadow(renderer, projector.actor, this.camera, slot.target, projector.frame === this.frame);
-        slot.revision++;
-        projector.slot = index;
-        projector.revision = slot.revision;
-        projector.frame = this.frame;
-        return slot.target;
-    }
-
-    protected getShadowTexture(renderer: THREE.WebGLRenderer, projector: PawnProjector_T, index: number): Texture {
-        if (this.projectors.length <= SHADOW_POOL_SIZE) return this.getShadowTarget(renderer, projector).texture;
-        while (this.shadowTextures.length <= index) {
-            const texture = new FramebufferTexture(SHADOW_SIZE, SHADOW_SIZE);
-            texture.minFilter = texture.magFilter = LinearFilter;
-            this.shadowTextures.push({ texture, frame: -1 });
-        }
-        const cached = this.shadowTextures[index];
-        if (cached.frame === this.frame) return cached.texture;
-
-        const target = this.getShadowTarget(renderer, projector), previous = renderer.getRenderTarget();
-        try { renderer.copyTextureToTexture(target.texture, cached.texture); }
-        finally { renderer.setRenderTarget(previous); }
-        cached.frame = this.frame;
-        return cached.texture;
+        this.renderShadow(renderer, projector.actor, this.camera, projector.target);
+        projector.drawnFrame = this.frame - (projector.drawnDepth === 0 ? this.projectors.indexOf(projector) % projector.interval : 0); // a crowd that appears at once spreads over its turns
+        projector.drawnDepth = projector.depth.y;
+        return projector.target.texture;
     }
 
     protected getReceiverWorldBounds(mesh: Mesh, source: ShaderMaterial, group: THREE.GeometryGroup): Box3 {
         if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
         const bounds = group && !("USE_SWAY" in source.defines) && !(mesh as any).isSkinnedMesh && !mesh.morphTargetInfluences ? this.getReceiverBounds(mesh.geometry, group) : mesh.geometry.boundingBox;
-        return tmpReceiverBounds.copy(bounds).applyMatrix4(mesh.matrixWorld);
+        // Static batches already store world coordinates. Both callers only test intersections.
+        return mesh.matrixWorld.equals(identityMatrix) ? bounds : tmpReceiverBounds.copy(bounds).applyMatrix4(mesh.matrixWorld);
     }
 
     public hasReceiver(mesh: Mesh, source: ShaderMaterial, group: THREE.GeometryGroup): boolean {
         if (this.renderingShadow || !GLOBAL_UNIFORMS.shadowActive.value || !this.isReceiverMaterial(source)) return false;
 
         const bounds = this.getReceiverWorldBounds(mesh, source, group);
-        return this.projectors.some(projector => projector.bounds.intersectsBox(bounds));
+        return this.projectors.some(projector => canReceive(projector, bounds));
+    }
+
+    // A batch merges one material over the whole sector, so its own bounds reach every shadow. Its elements know where they stand.
+    protected findReceiverElements(mesh: CollidingMesh, group: THREE.GeometryGroup): boolean {
+        arrReceiverElements.length = 0;
+        if (!group || !mesh.isBatch || !mesh.visibleBatchGroups) return false;
+
+        for (const element of mesh.visibleBatchGroups) {
+            const start = getElementStart(mesh, element);
+            if (start < group.start + group.count && start + element.count > group.start && this.castersBounds.intersectsBox(getElementBounds(mesh, element))) arrReceiverElements.push(element);
+        }
+        return true;
     }
 
     protected drawReceiver(renderer: THREE.WebGLRenderer, scene: Scene, camera: Camera, mesh: Mesh, source: ShaderMaterial, group: THREE.BufferGeometry["groups"][number]): void {
         if (this.renderingShadow || !GLOBAL_UNIFORMS.shadowActive.value || !this.isReceiverMaterial(source)) return;
         const bounds = this.getReceiverWorldBounds(mesh, source, group);
+        if (!this.castersBounds.intersectsBox(bounds)) return;
+
+        const isBatch = this.findReceiverElements(mesh as CollidingMesh, group);
         let material: ShaderMaterial = null;
-        let drawInstances = false, count = 0, projectorCount = 0;
-        for (let i = 0; i < this.projectors.length; i++) {
-            if (this.projectors[i].bounds.intersectsBox(bounds)) arrReceiverProjectors[projectorCount++] = i;
+        let drawInstances = false, count = 0, projectorCount = 0, start = Infinity, end = 0;
+        for (const projector of this.projectors) {
+            if (!canReceive(projector, bounds)) continue;
+            let isReceived = !isBatch;
+            for (const element of arrReceiverElements) {
+                if (!canReceive(projector, getElementBounds(mesh as CollidingMesh, element))) continue;
+                const first = getElementStart(mesh as CollidingMesh, element);
+                start = Math.min(start, first);
+                end = Math.max(end, first + element.count);
+                isReceived = true;
+            }
+            if (isReceived) arrReceiverProjectors[projectorCount++] = projector;
+        }
+        if (!projectorCount) return;
+        if (isBatch) {
+            elementRange.start = Math.max(start, group.start);
+            elementRange.count = Math.min(end, group.start + group.count) - elementRange.start;
+            elementRange.materialIndex = group.materialIndex;
+            group = elementRange;
+        }
+        // Receivers share the caster transform. A second viewport can rotate within the same frame.
+        if (!this.viewBasis.equals(tmpNormalMatrix.setFromMatrix4(camera.matrixWorld))) {
+            this.viewBasis.copy(tmpNormalMatrix);
+            this.normalStamp++;
         }
         const instanced = projectorCount > 1 && !(mesh as any).isInstancedMesh && !(mesh as any).isBatchedMesh && !(mesh.geometry as InstancedBufferGeometry).isInstancedBufferGeometry;
         for (let j = 0; j < projectorCount; j++) {
-            const i = arrReceiverProjectors[j], projector = this.projectors[i];
-            const texture = this.getShadowTexture(renderer, projector, i);
+            const projector = arrReceiverProjectors[j];
+            const texture = this.getShadowTexture(renderer, projector);
+            if (projector.normalStamp !== this.normalStamp) {
+                projector.viewNormals.multiplyMatrices(projector.normals, this.viewBasis);
+                projector.normalStamp = this.normalStamp;
+            }
             if (!material) {
                 material = this.getReceiverMaterial(source, instanced ? renderer : null);
                 drawInstances = "NUM_PROJECTOR_INSTANCES" in material.defines;
@@ -327,8 +379,7 @@ export class ShadowProjector {
                 const uniforms = material.uniforms;
                 uniforms.shadowMaps.value[count] = texture;
                 projector.matrix.toArray(uniforms.shadowMatrices.value, count * 16);
-                tmpNormalMatrix.setFromMatrix4(camera.matrixWorld);
-                tmpNormalMatrix.multiplyMatrices(projector.normals, tmpNormalMatrix).toArray(uniforms.shadowNormalMatrices.value, count * 9);
+                projector.viewNormals.toArray(uniforms.shadowNormalMatrices.value, count * 9);
                 projector.depth.toArray(uniforms.shadowDepthRanges.value, count * 2);
                 if (this.extendedShadows) uniforms.shadowOpacities.value[count] = projector.opacity;
                 if (++count === 4) { this.drawInstances(renderer, scene, camera, mesh, material, group, count); count = 0; }
@@ -338,8 +389,7 @@ export class ShadowProjector {
             material.uniforms.shadowMatrix.value = projector.matrix;
             material.uniforms.shadowDepthRange.value = projector.depth;
             if (this.extendedShadows) material.uniforms.shadowOpacity.value = projector.opacity;
-            tmpNormalMatrix.setFromMatrix4(camera.matrixWorld);
-            (material.uniforms.shadowNormalMatrix.value as Matrix3).multiplyMatrices(projector.normals, tmpNormalMatrix);
+            material.uniforms.shadowNormalMatrix.value = projector.viewNormals;
             material.uniformsNeedUpdate = true;
             renderer.renderBufferDirect(camera, scene, mesh.geometry, material, mesh, group);
         }
@@ -368,12 +418,13 @@ export class ShadowProjector {
         if (cached && cached.geometry === geometry && cached.position === position && cached.index === index && cached.positionVersion === positionVersion && cached.indexVersion === indexVersion && cached.start === group.start && cached.count === group.count) return cached.bounds;
 
         const bounds = cached ? cached.bounds : new Box3();
+        const billboard = getBillboards(geometry);
         bounds.makeEmpty();
         for (let i = group.start, end = Math.min(group.start + group.count, index ? index.count : position.count); i < end; i++) {
             const vertex = index ? index.getX(i) : i;
             tmpCorner.fromBufferAttribute(position, vertex);
             bounds.expandByPoint(tmpCorner);
-            if (geometry.attributes.lodBillboard) expandBillboardBounds(bounds, geometry.attributes.lodBillboard, vertex);
+            if (billboard) expandBillboardBounds(bounds, billboard, vertex);
         }
         this.cacheReceiverBounds.set(group, { geometry, position, index, positionVersion, indexVersion, start: group.start, count: group.count, bounds });
         return bounds;
@@ -433,7 +484,7 @@ export class ShadowProjector {
         return material;
     }
 
-    protected renderShadow(renderer: THREE.WebGLRenderer, caster: Object3D, camera: Camera, target: WebGLRenderTarget, reusePose: boolean = false): void {
+    protected renderShadow(renderer: THREE.WebGLRenderer, caster: Object3D, camera: Camera, target: WebGLRenderTarget): void {
         arrSwappedObjects.length = arrSwappedMaterials.length = arrHiddenAttachments.length = arrPawnMeshes.length = 0;
         const previousTarget = renderer.getRenderTarget();
         const autoClear = renderer.autoClear;
@@ -446,7 +497,7 @@ export class ShadowProjector {
             depth.setReversed(camera.reversedDepth);
             depth.setClear(1);
             caster.visible = true;
-            swapMaterials(caster, this.silhouette, this.cacheSilhouetteMaterials, reusePose);
+            swapMaterials(caster, this.silhouette, this.cacheSilhouetteMaterials);
             renderer.setRenderTarget(this.blurTarget);
             renderer.setClearColor(0, 0);
             renderer.clear(true, true, false);
@@ -484,9 +535,11 @@ export class ShadowProjector {
     }
 
     public dispose(): void {
-        for (const slot of this.targets) slot.target.dispose();
-        for (const cached of this.shadowTextures) cached.texture.dispose();
-        this.shadowTextures.length = 0;
+        this.target.dispose();
+        for (const projector of this.owners) projector.target.dispose();
+        for (const target of this.freeTargets) target.dispose();
+        this.owners.clear();
+        this.freeTargets.length = 0;
         for (const material of this.receiverMaterials) material.dispose();
         this.blurTarget.dispose();
         this.blurGeometry.dispose();
@@ -495,6 +548,20 @@ export class ShadowProjector {
         this.attenuation.dispose();
         this.projectors.length = this.lastCasters.length = 0;
     }
+}
+
+function getElementStart(mesh: CollidingMesh, element: BatchGroup_T): number { return mesh.batchIndices ? element.packedStart : element.start; }
+
+function getElementBounds(mesh: CollidingMesh, element: BatchGroup_T): Box3 {
+    const { boundsMin, boundsMax } = mesh.batchElements[element.elementIndex];
+
+    tmpElementBounds.min.fromArray(boundsMin);
+    tmpElementBounds.max.fromArray(boundsMax);
+    return tmpElementBounds;
+}
+
+function canReceive(projector: PawnProjector_T, bounds: Box3): boolean {
+    return projector.bounds.intersectsBox(bounds) && projector.volume.intersectsBox(bounds);
 }
 
 function createAttenuationCube(): CubeTexture {
@@ -530,7 +597,7 @@ function createAttenuationCube(): CubeTexture {
     return cube;
 }
 
-function swapMaterials(root: Object3D, material: Material, cacheSilhouetteMaterials: WeakMap<Material[], Material[]>, reusePose: boolean): void {
+function swapMaterials(root: Object3D, material: Material, cacheSilhouetteMaterials: WeakMap<Material[], Material[]>): void {
     arrTraverse.length = 0;
     arrTraverse.push(root);
 
@@ -540,7 +607,7 @@ function swapMaterials(root: Object3D, material: Material, cacheSilhouetteMateri
 
         if (!object.visible) continue;
         const skeleton = (object as any).skeleton as LocalSpaceSkeleton;
-        if (skeleton && (reusePose || skeleton.hasCurrentPose()) && skeleton.posePaused === false) {
+        if (skeleton && skeleton.hasCurrentPose() && skeleton.posePaused === false) {
             skeleton.posePaused = true;
             arrPausedSkeletons.push(skeleton);
         }

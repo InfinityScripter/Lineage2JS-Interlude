@@ -1,3 +1,4 @@
+import { createEnchantLabel, isEnchanted } from "./enchant-label";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import NDomLayer, { NDOM_SCROLL_TEXTURES, type NDomScrollPane_T } from "./ndom";
 import { FontType_T } from "./nwindow-canvas";
@@ -207,8 +208,11 @@ export class NCTradeWnd {
             this.selectedItems[mode] = null;
             this.items[mode] = [];
             list.content.replaceChildren();
+            list.content.style.opacity = "";
         });
     }
+
+    public confirmOther() { this.lists[TradePane_T.OtherOffer].content.style.opacity = "0.5"; } // SetFaded in TradeWnd.uc
 
     public setNames(own: string, other: string) { [own, other].forEach((name, index) => this.layer.renderText(this.names[index], name, NWindowStyle.DEFAULT_COLOR)); }
     public getPressedItem() { return this.items[TradePane_T.Available][this.pressedIndex]; }
@@ -250,6 +254,7 @@ export class NCTradeWnd {
             this.layer.place(button, index % 6 * 37, Math.trunc(index / 6) * 35, index % 6 === 5 ? 38 : 37, 35);
             this.layer.tile(button, 0, 0, 34, 34, 0, 0, 34, 34, TEX_OUTLINE);
             this.layer.tile(button, 1, 1, 32, 32, 0, 0, 32, 32, strings.itemIcons[item.itemId]);
+            if (isEnchanted(item)) createEnchantLabel(this.layer, button, item.enchantLevel);
             if (mode === TradePane_T.Available) {
                 const frame = this.layer.tile(button, 0, 0, 34, 34, 0, 0, 34, 34, TEX_SELECTED);
 

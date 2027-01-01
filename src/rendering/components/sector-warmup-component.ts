@@ -3,6 +3,7 @@ import type { Material, Object3D, PerspectiveCamera, WebGLRenderer } from "three
 import type InstancedSpriteBatcher from "../../objects/emitters/instanced-sprite-batcher";
 import type { SectorObject } from "../../objects/zone-object";
 import { getLocalUniforms } from "../../materials/global-uniforms";
+import { clearTexturePreviews, initSectorTexture, refineSectorTextures } from "../../materials/texture-settings";
 import type L2Environment from "../l2-env";
 import ProgramVariants from "../program-variants";
 import type ProjectorComponent from "./projector-component";
@@ -29,10 +30,10 @@ type SectorWarmup_T = {
     releaseEmitters: boolean
 };
 
-function findVisibleMaterialBinding(bindings: SectorMaterialBinding_T[], cacheVisibleMaterials: WeakMap<THREE.Mesh, Set<number>>, visibleOnly = true): number {
+function findVisibleMaterialBinding(bindings: SectorMaterialBinding_T[], cacheVisibleMaterials: WeakMap<THREE.Mesh, Set<number>>, ready: (binding: SectorMaterialBinding_T) => boolean, visibleOnly = true): number {
     for (let i = bindings.length - 1; i >= 0; i--) {
         const binding = bindings[i];
-        if (binding.program && !binding.program.isReady()) continue;
+        if (binding.program && !ready(binding)) continue;
         if (!visibleOnly) return i;
         if (!binding.object.visible) continue;
         if (binding.materialIndex < 0) return i;
@@ -175,9 +176,13 @@ export function setLightingGate(root: THREE.Object3D, allowed: boolean) {
     });
 }
 
+const SHADER_LINK_WAIT_MS = 5000;
+const linkedProgramReady = () => true;
+
 // mirrors the check three's WebGLProgram itself does behind renderer.debug.checkShaderErrors
-function reportShaderErrors(gl: WebGL2RenderingContext, program: any) {
-    if (gl.getProgramParameter(program.program, gl.LINK_STATUS)) return;
+function reportShaderErrors(gl: WebGL2RenderingContext, program: any): boolean {
+    if (gl.getProgramParameter(program.program, gl.LINK_STATUS)) return true;
+    if (gl.isContextLost()) return false;
 
     console.error(
         `[shader] link error in '${program.name}' (cacheKey=${program.cacheKey}):\n` +
@@ -185,16 +190,18 @@ function reportShaderErrors(gl: WebGL2RenderingContext, program: any) {
         `Vertex Shader Log: ${gl.getShaderInfoLog(program.vertexShader)}\n` +
         `Fragment Shader Log: ${gl.getShaderInfoLog(program.fragmentShader)}`
     );
+    return false;
 }
 
 export class SectorWarmupComponent {
     protected readonly programVariants: ProgramVariants;
     protected readonly pendingSectorWarmups: SectorWarmup_T[] = [];
     protected readonly pendingShaderCompiles = new Set<THREE.Object3D>();
+    protected wasLoading = false;
 
     // deferred shader link/compile error reporting, see processShaderDiagnostics
     protected readonly pendingShaderChecks: any[] = [];
-    protected readonly seenPrograms = new WeakSet<object>();
+    protected readonly shaderDeadlines = new WeakMap<object, number>();
     protected parallelShaderCompileExt: any = undefined; // resolved lazily, null if unsupported
 
     public constructor(protected readonly renderer: WebGLRenderer, protected readonly scene: Scene, protected readonly camera: PerspectiveCamera, protected readonly particleBatcher: InstancedSpriteBatcher, protected readonly projectors: ProjectorComponent, protected readonly handlers: SectorWarmupHandlers_T) {
@@ -207,8 +214,14 @@ export class SectorWarmupComponent {
     public queueShaderCompile(root: Object3D): void { this.pendingShaderCompiles.add(root); }
 
     public onContextRestored(): void {
+        clearTexturePreviews();
+        this.pendingShaderChecks.length = 0;
+        this.parallelShaderCompileExt = undefined;
         for (const job of this.pendingSectorWarmups)
-            for (const binding of job.materialQueue) binding.program = null;
+            for (const binding of job.materialQueue) {
+                binding.program = null;
+                binding.shadowPrograms = null;
+            }
     }
 
     public updateSectorFade(sector: SectorObject): void {
@@ -228,7 +241,9 @@ export class SectorWarmupComponent {
 
     public update(environment: L2Environment, worldLoading: boolean, enhancedFog: boolean): void {
         this.programVariants.update(worldLoading, enhancedFog);
-        this.processSectorWarmups(environment);
+        if (!worldLoading && !this.wasLoading) refineSectorTextures(this.renderer, this.handlers.getBudget());
+        this.wasLoading = worldLoading;
+        this.processSectorWarmups(environment, worldLoading);
         for (const root of this.pendingShaderCompiles) {
             if (!root.parent) continue;
             root.traverse(object => { // compile() rebuilds the cache key of every material it is handed, 25 ms for a warmed sector
@@ -240,33 +255,51 @@ export class SectorWarmupComponent {
             this.particleBatcher.prepare(root, tmpShaderCompileGroup);
         }
 
-        tmpShaderCompileGroup.fog = this.scene.fog || tmpShaderCompileFog;
-        for (const object of tmpShaderCompileGroup.children)
-            if ((object as THREE.Mesh).material) this.handlers.applyShaderSwitches((object as THREE.Mesh).material);
         if (tmpShaderCompileGroup.children.length) {
-            const reversed = this.renderer.state.buffers.depth.getReversed();
-            setReversedDepth(this.renderer, this.camera.reversedDepth);
             try {
-                this.renderer.compileAsync(tmpShaderCompileGroup, this.camera); // the world has no three lights, so only fog has to match the real scene; roots stay parented where they are
+                void this.compileShaders();
             } finally {
                 this.particleBatcher.finishPrepare();
-                setReversedDepth(this.renderer, reversed);
             }
         }
-        tmpShaderCompileGroup.children.length = 0;
         this.pendingShaderCompiles.clear();
         this.processShaderDiagnostics();
     }
 
-    protected processSectorWarmups(environment: L2Environment) {
+    public compileShaders(mesh?: THREE.Mesh) {
+        if (mesh) tmpShaderCompileGroup.children.push(mesh);
+        const reversed = this.renderer.state.buffers.depth.getReversed();
+        try {
+            tmpShaderCompileGroup.fog = this.scene.fog || tmpShaderCompileFog;
+            for (const object of tmpShaderCompileGroup.children)
+                if ((object as THREE.Mesh).material) this.handlers.applyShaderSwitches((object as THREE.Mesh).material);
+            setReversedDepth(this.renderer, this.camera.reversedDepth);
+            return this.renderer.compileAsync(tmpShaderCompileGroup, this.camera);
+        } finally {
+            tmpShaderCompileGroup.children.length = 0;
+            setReversedDepth(this.renderer, reversed);
+        }
+    }
+
+    protected processSectorWarmups(environment: L2Environment, worldLoading: boolean) {
         pollStaticLighting();
         let jobIndex = -1;
         let jobDistance = Infinity;
         const cacheVisibleMaterials = new WeakMap<THREE.Mesh, Set<number>>();
+        // Several materials can share a pending program. Query the driver once
+        // per frame and let other materials compile while a shadow is linking.
+        const pending = new Set<SectorMaterialBinding_T["program"]>();
+        function linked(program: SectorMaterialBinding_T["program"]) {
+            if (pending.has(program)) return false;
+            if (program.isReady()) return true;
+            pending.add(program);
+            return false;
+        }
+        const ready = (binding: SectorMaterialBinding_T) => linked(binding.program) && binding.shadowPrograms.every(linked);
 
         for (let i = 0; i < this.pendingSectorWarmups.length; i++) {
             if (this.pendingSectorWarmups[i].sector.isRetired) continue;
-            if (findVisibleMaterialBinding(this.pendingSectorWarmups[i].materialQueue, cacheVisibleMaterials) < 0) continue;
+            if (findVisibleMaterialBinding(this.pendingSectorWarmups[i].materialQueue, cacheVisibleMaterials, ready) < 0) continue;
 
             const distance = this.pendingSectorWarmups[i].sector.worldBounds.distanceToPoint(this.camera.position);
 
@@ -295,7 +328,7 @@ export class SectorWarmupComponent {
 
         const deadline = performance.now() + this.handlers.getBudget();
         while (job.materialQueue.length > 0) {
-            const bindingIndex = findVisibleMaterialBinding(job.materialQueue, cacheVisibleMaterials, visibleOnly);
+            const bindingIndex = findVisibleMaterialBinding(job.materialQueue, cacheVisibleMaterials, ready, visibleOnly);
             if (bindingIndex < 0) return;
 
             const binding = job.materialQueue[bindingIndex];
@@ -305,14 +338,15 @@ export class SectorWarmupComponent {
 
                 if (job.warmedTextures.has(texture)) continue;
 
-                this.renderer.initTexture(texture);
+                if (worldLoading) initSectorTexture(this.renderer, texture, binding.material);
+                else this.renderer.initTexture(texture);
                 job.warmedTextures.add(texture);
 
                 if (binding.textureQueue.length > 0 && performance.now() >= deadline) return;
             }
 
             if (!binding.program) this.compileSectorMaterial(binding);
-            if (!binding.program.isReady() || binding.shadowPrograms.some(program => !program.isReady())) {
+            if (!ready(binding)) {
                 if (performance.now() >= deadline) return;
                 continue;
             }
@@ -385,7 +419,7 @@ export class SectorWarmupComponent {
     }
 
     protected queueShaderCheck(gl: WebGL2RenderingContext, program: any) {
-        this.seenPrograms.add(program);
+        this.shaderDeadlines.set(program, performance.now() + SHADER_LINK_WAIT_MS);
         this.pendingShaderChecks.push(program);
 
         const destroy = program.destroy;
@@ -413,7 +447,7 @@ export class SectorWarmupComponent {
         for (let i = 0; i < programs.length; i++) {
             const program = programs[i];
 
-            if (!this.seenPrograms.has(program)) this.queueShaderCheck(gl, program);
+            if (!this.shaderDeadlines.has(program)) this.queueShaderCheck(gl, program);
         }
 
         if (this.pendingShaderChecks.length === 0) return;
@@ -421,14 +455,22 @@ export class SectorWarmupComponent {
         const ext = this.parallelShaderCompileExt;
         if (!ext) return; // no non-blocking way to know when it's safe to check - leave queued
 
-        const deadline = performance.now() + 1;
+        const now = performance.now(), deadline = now + 1;
         for (let i = this.pendingShaderChecks.length - 1; i >= 0; i--) {
             const program = this.pendingShaderChecks[i];
 
-            if (!gl.getProgramParameter(program.program, ext.COMPLETION_STATUS_KHR)) continue; // still compiling, retry next frame
+            const pending = !gl.getProgramParameter(program.program, ext.COMPLETION_STATUS_KHR);
+            if (pending && (now < this.shaderDeadlines.get(program) || gl.isContextLost())) continue;
 
             this.pendingShaderChecks.splice(i, 1);
-            reportShaderErrors(gl, program);
+            // LINK_STATUS can block. Only fall back to it after a prolonged
+            // missing completion signal, and only accept a verified link.
+            if (!reportShaderErrors(gl, program)) {
+                if (gl.isContextLost()) return;
+                if (pending) throw new Error("Shader link failed: " + program.name);
+                continue;
+            }
+            if (pending) program.isReady = linkedProgramReady;
             program.getUniforms();
             if (performance.now() >= deadline) return;
         }

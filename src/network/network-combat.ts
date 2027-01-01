@@ -22,7 +22,9 @@ import { getProperty, type ScriptHost_T } from "../ue-script/vm";
 const CUBIC_SKILLS = new Set([4049, 4050, 4051, 4052, 4053, 4054, 4055, 4164, 4165, 4166]);
 const FERRY_SOUNDS = new Set(["itemsound.ship_arrival_departure", "itemsound.ship_5min", "itemsound.ship_1min"]);
 const FISHING = 1312, PUMPING = 1313, REELING = 1314;
+const GROUND_CAST_STYLE = 12;
 const FISHING_REQUEST_TIMEOUT = 5000;
+const POSTURE_DURATION_MS = 2500; // Player.sitDown and standUp reject changes until their animation task completes.
 const FISHING_REFUSALS = new Set([SystemMessage_T.FishingPoleNotEquipped, SystemMessage_T.BaitOnHookBeforeFishing, SystemMessage_T.CannotFishUnderWater, SystemMessage_T.CannotFishOnBoat, SystemMessage_T.CannotFishHere, SystemMessage_T.CannotFishWhileUsingRecipeBook]);
 
 const tmpEarthquakePosition = new Vector3();
@@ -41,6 +43,7 @@ type TargetRestore_T = { targetId: number, previousId: number, expires: number }
 type FishingRequest_T = { owner: symbol, cancel: boolean, timeout: number, expired: boolean, ambiguous: boolean };
 
 export class NetworkCombat {
+    public lastTargetDeath = -Infinity;
     protected readonly incomingAttacks = new Map<number, IncomingAttack_T>();
     protected servitorAttackRequest: ServitorAttackRequest_T = null;
     protected targetRestore: TargetRestore_T = null;
@@ -48,6 +51,7 @@ export class NetworkCombat {
     protected servitorTarget = { objectId: 0, targetId: 0, time: 0 };
     protected fishingRequest: FishingRequest_T = null;
     protected fishingOwner: symbol = null;
+    protected groundSkillId = 0; // Pawn state 6 of Engine.dll: the next click on the ground names the place of the skill
 
     public constructor(protected readonly network: NetworkManager) {}
 
@@ -60,6 +64,10 @@ export class NetworkCombat {
     public requestManualSkill(id: number, ctrl: boolean, shift: boolean) {
         this.cancelPluginServitorSelection(true);
         this.network.plugins.onManualSkill(id);
+        if (this.network.ui.getStrings().skillCastStyles[`${id}:${this.network.items.skills.get(id)?.level}`] === GROUND_CAST_STYLE) { // NWindow.dll 0x10105f32
+            this.groundSkillId = id;
+            return;
+        }
         if (id === FISHING) {
             this.clearFishingRequest();
             this.fishingOwner = null;
@@ -67,6 +75,18 @@ export class NetworkCombat {
         }
         this.network.session.game.requestMagicSkillUse(id, ctrl, shift);
     }
+
+    public isAimingAtGround() { return this.groundSkillId !== 0; }
+
+    public cancelGroundSkill() {
+        const isAiming = this.groundSkillId !== 0;
+
+        this.groundSkillId = 0;
+
+        return isAiming;
+    }
+
+    public castAtGround(point: GamePackets.Location_T, ctrl: boolean, shift: boolean) { this.network.session.game.requestMagicSkillUseGround(point, this.groundSkillId, ctrl, shift); }
 
     public onAttack(packet: PacketReader) {
         const attacker = this.network.actors.objects.get(packet.d());
@@ -110,8 +130,7 @@ export class NetworkCombat {
         object.pendingTransientSkills.length = 0;
     }
 
-    public onAttackRejected(packet: PacketReader) {
-        if (packet.getRemaining()) throw new Error("Invalid attack rejection payload.");
+    public onAttackRejected() {
 
         const object = this.network.actors.objects.get(this.network.actors.userId);
 
@@ -125,7 +144,6 @@ export class NetworkCombat {
         packet.d();
         const remaining = packet.d();
 
-        if (packet.getRemaining()) throw new Error("Invalid SkillRemainSec payload.");
 
         const caster = this.network.actors.objects.get(casterId), targetObjectId = this.network.actors.objects.has(targetId) ? targetId : casterId;
 
@@ -195,7 +213,9 @@ export class NetworkCombat {
         if (caster && this.isHostileSkill(caster, id, level)) this.recordIncomingAttack(caster, [targetObjectId]);
 
         if (caster && caster.objectId === this.network.actors.userId) {
-            this.network.ui.setSkillCoolTime(id, Math.trunc(reuseDelay / 1000), Math.trunc(reuseDelay / 1000)); // OnReceiveMagicSkillUse 0x7505a2 / 0x750690.
+            this.groundSkillId = 0;
+            const reuseSeconds = Math.max(0, reuseDelay) / 1000;
+            this.network.ui.setSkillCoolTime(id, reuseSeconds, reuseSeconds);
             this.network.plugins.onSkillReuse(id, reuseDelay);
             if (id !== FISHING) this.network.plugins.onSkillConfirmed(id);
         }
@@ -267,7 +287,15 @@ export class NetworkCombat {
         if (isTransient && visual?.transientRejected) this.stopSkill(caster.objectId);
 
         if (!skill.visual) {
-            const [loaded, loadedTarget] = await Promise.all([visual ? { ...skill, visual } : asset.loadPawnSkill(actor, cast.id, cast.level, isTransient), targetActor || target?.actorReady]);
+            const pending = visual ? { ...skill, visual } : asset.loadPawnSkill(actor, cast.id, cast.level, isTransient).catch((error): null => {
+                console.warn(`[network] failed to load skill '${cast.id}:${cast.level}'`, error);
+                // Only release the local cast that started this request. A newer cast may already be playing.
+                if (!isTransient && caster.skill === cast && caster.actor === actor && !caster.isRemoved &&
+                    this.network.actors.objects.get(caster.objectId) === caster && request === asset.getPawnSkillRequest(actor))
+                    this.stopSkill(caster.objectId);
+                return null;
+            });
+            const [loaded, loadedTarget] = await Promise.all([pending, targetActor || target?.actorReady]);
 
             if (!loaded || !loadedTarget || this.network.actors.getActionTarget(targetObjectId) !== loadedTarget ||
                 !isTransient && (caster.skill !== cast || request !== asset.getPawnSkillRequest(actor)) ||
@@ -385,8 +413,10 @@ export class NetworkCombat {
         if (!object) return;
 
         object.isDead = true;
+        if (objectId === this.network.getTargetId()) this.lastTargetDeath = performance.now();
         this.incomingAttacks.delete(objectId);
         if (objectId === this.network.actors.userId) {
+            this.network.ui.setHunting(false);
             this.cancelPluginServitorSelection(false);
             this.network.plugins.stop(false);
         }
@@ -545,6 +575,10 @@ export class NetworkCombat {
 
         if (object.waitType === waitType) return;
 
+        if (object.kind === "user" && (waitType === GamePackets.WaitType_T.WT_SITTING ||
+            waitType === GamePackets.WaitType_T.WT_STANDING && object.waitType === GamePackets.WaitType_T.WT_SITTING))
+            object.postureBusyUntil = performance.now() + POSTURE_DURATION_MS;
+
         if (waitType === GamePackets.WaitType_T.WT_SITTING && object.kind === "user") object.pendingRotation = null;
         object.pendingAttack = null;
         this.stopSkill(object.objectId);
@@ -652,7 +686,7 @@ export class NetworkCombat {
         const type = packet.d() as GamePackets.PlaySoundType_T;
         const name = packet.S();
 
-        packet.skip(20); // OnPlaySound 0x751275..0x7512ac ignores the five positional fields.
+        packet.skip(packet.getRemaining()); // OnPlaySound 0x751275..0x7512ac ignores the positional fields.
 
         const audio = this.network.getParent().getComponent("audio");
 
@@ -792,6 +826,27 @@ export class NetworkCombat {
         }
     }
 
+    public getNearestAttacker(radius: number): NetObject_T { // the monster hitting the player or the pet
+        const { userId, objects } = this.network.actors, player = objects.get(userId);
+        let nearest: NetObject_T = null, reach = radius;
+
+        if (!player?.actor) return null;
+        this.pruneIncomingAttacks();
+        for (const id of this.incomingAttacks.keys()) {
+            const object = objects.get(id);
+
+            if (object.kind !== "npc" || !object.isAttackable || !object.actor) continue;
+
+            const distance = object.actor.position.distanceTo(player.actor.position);
+
+            if (distance >= reach) continue;
+            nearest = object;
+            reach = distance;
+        }
+
+        return nearest;
+    }
+
     public getServitorCombatState() {
         const { petInfo, userId, objects } = this.network.actors;
         const pet = objects.get(petInfo.objectId);
@@ -911,9 +966,11 @@ export class NetworkCombat {
     }
 
     public leaveWorld() {
+        this.lastTargetDeath = -Infinity;
         this.cancelPluginServitorSelection(false);
         this.incomingAttacks.clear();
         this.targetRestore = null;
+        this.groundSkillId = 0;
         this.servitorRequestTime = -Infinity;
         this.servitorTarget = { objectId: 0, targetId: 0, time: 0 };
         this.clearFishingRequest();
@@ -947,7 +1004,7 @@ export class NetworkCombat {
         const object = this.network.actors.objects.get(packet.d());
         const fishType = packet.d(), x = packet.d(), y = packet.d(), z = packet.d();
 
-        if (packet.getRemaining()) throw new Error("Invalid ExFishingStart payload.");
+        packet.skip(2); // night lure
 
         if (!object || object.fishing || object.actor && object.actor.getUnrealScriptProperty("bFish")) return;
 
@@ -979,7 +1036,7 @@ export class NetworkCombat {
     public onFishingEnd(packet: PacketReader) {
         const object = this.network.actors.objects.get(packet.d()), isWin = packet.c();
 
-        if (isWin > 1 || packet.getRemaining()) throw new Error("Invalid ExFishingEnd payload.");
+        if (isWin > 1) throw new Error("Invalid ExFishingEnd payload.");
         if (!object) return;
 
         object.fishing = null;
@@ -1004,7 +1061,7 @@ export class NetworkCombat {
         const object = this.network.actors.objects.get(packet.d());
         const time = packet.d(), maxFishHp = packet.d(), mode = packet.c() as GamePackets.FishingMode_T, lureType = packet.c() as GamePackets.FishingLureType_T;
 
-        if (packet.getRemaining()) throw new Error("Invalid ExFishingStartCombat payload.");
+        packet.skip(1); // deceptive mode
         if (!object || !object.fishing) return;
 
         Object.assign(object.fishing, { isFighting: true, time, maxTime: time, fishHp: maxFishHp, maxFishHp, mode, lureType });
@@ -1031,7 +1088,7 @@ export class NetworkCombat {
         const object = this.network.actors.objects.get(packet.d());
         const time = packet.d(), fishHp = packet.d(), mode = packet.c() as GamePackets.FishingMode_T, isGoodUse = packet.c() !== 0, animation = packet.c() as GamePackets.FishingAnimation_T, penalty = packet.d();
 
-        if (packet.getRemaining()) throw new Error("Invalid ExFishingHpRegen payload.");
+        packet.skip(1); // health bar colour
         if (!object || !object.fishing) return; // Broadcast: a fisher seen mid-fight never sent us ExFishingStart.
 
         Object.assign(object.fishing, { isFighting: true, time, fishHp, mode, isGoodUse, animation, penalty });

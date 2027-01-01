@@ -1,3 +1,5 @@
+import { isTouchMode } from "../touch/touch-mode";
+
 export enum EWebSocketCloseCode_T {
     NormalClosure = 1000,
     NoStatusReceived = 1005,
@@ -32,9 +34,14 @@ export class GameSocketCloseEvent extends CloseEvent {
     }
 }
 
-function runGameSocket(closeCode: typeof EWebSocketCloseCode_T) {
+type SocketPort_T = {
+    onmessage: (event: MessageEvent<SocketCommand_T>) => void;
+    postMessage: (event: SocketEvent_T, transfer?: Transferable[]) => void;
+};
+
+function runGameSocket(closeCode: typeof EWebSocketCloseCode_T, scope: SocketPort_T) {
     const protocol = "cf-retry-v1", dataFrame = 0, ackFrame = 1, tokenFrame = 2, resumeFrame = 3, resumedFrame = 4, startFrame = 5;
-    const retryDelays = [250, 500, 1000, 2000, 3000];
+    const retryDelays = [250, 500, 1000, 2000];
     const sendQueue: Uint8Array[] = [];
     let socket: WebSocket, url: string, token: Uint8Array = null;
     let pendingBytes = 0, pendingMessages = 0, lastReceivedAt: number = null, hadError = false;
@@ -42,10 +49,11 @@ function runGameSocket(closeCode: typeof EWebSocketCloseCode_T) {
     let opened = false, closedByUs = false, retrying = false;
     let retryTimer = 0, deadlineTimer = 0, handshakeTimer = 0, attempt = 0;
     let originalClose: Extract<SocketEvent_T, { type: "close" }>;
-    const scope = self as unknown as {
-        onmessage: (event: MessageEvent<SocketCommand_T>) => void;
-        postMessage: (event: SocketEvent_T, transfer?: Transferable[]) => void;
-    };
+
+    function finish(event: typeof originalClose) {
+        scope.postMessage(event);
+        self.close();
+    }
 
     function closeEvent(code: number, reason: string, wasClean: boolean): Extract<SocketEvent_T, { type: "close" }> {
         return { type: "close", code, reason, wasClean,
@@ -63,15 +71,13 @@ function runGameSocket(closeCode: typeof EWebSocketCloseCode_T) {
         finishRetry();
         closedByUs = true;
         if (socket.readyState < WebSocket.CLOSING) socket.close(closeCode.CFRetryFailed, "CF retry unavailable");
-        scope.postMessage(originalClose);
+        finish(originalClose);
     }
 
     function retry() {
-        if (attempt === retryDelays.length) {
-            failRetry();
-            return;
-        }
-        retryTimer = self.setTimeout(() => connect(true), retryDelays[attempt++]);
+        // Fast failures while offline must not shorten the 12-second deadline.
+        const delay = retryDelays[Math.min(attempt++, retryDelays.length - 1)];
+        retryTimer = self.setTimeout(() => connect(true), delay);
     }
 
     function deliver(data: ArrayBuffer | string) {
@@ -122,7 +128,7 @@ function runGameSocket(closeCode: typeof EWebSocketCloseCode_T) {
             }
             if (opened && !retrying) {
                 if (type === ackFrame && frame.byteLength === 5 && acknowledge(frame.getUint32(1))) return;
-                if (type === dataFrame && frame.byteLength >= 3 && received < 0x7fffffff) {
+                if (type === dataFrame && frame.byteLength > 1 && received < 0x7fffffff) {
                     if (deliver(data.slice(1))) socket.send(counterFrame(ackFrame, ++received));
                     return;
                 }
@@ -140,7 +146,7 @@ function runGameSocket(closeCode: typeof EWebSocketCloseCode_T) {
             if (retrying) failRetry();
             else {
                 scope.postMessage({ type: "error" });
-                scope.postMessage({ type: "close", code: closeCode.AbnormalClosure, reason: "", wasClean: false, details: { source: "websocket-constructor" } });
+                finish({ type: "close", code: closeCode.AbnormalClosure, reason: "", wasClean: false, details: { source: "websocket-constructor" } });
             }
             return;
         }
@@ -201,7 +207,7 @@ function runGameSocket(closeCode: typeof EWebSocketCloseCode_T) {
                 }
                 if (!opened && offerRetry) scope.postMessage({ type: "error" });
             }
-            scope.postMessage(closeEvent(code, reason, wasClean));
+            finish(closeEvent(code, reason, wasClean));
         };
         ws.onmessage = ({ data }: MessageEvent<ArrayBuffer | string>) => {
             if (socket !== ws || ws.readyState !== WebSocket.OPEN) return;
@@ -243,7 +249,7 @@ function runGameSocket(closeCode: typeof EWebSocketCloseCode_T) {
                 closedByUs = true;
                 finishRetry();
                 if (socket.readyState < WebSocket.CLOSING) socket.close(token ? command.code ?? closeCode.NormalClosure : command.code);
-                else scope.postMessage(closeEvent(command.code || closeCode.NormalClosure, "", true));
+                else finish(closeEvent(command.code || closeCode.NormalClosure, "", true));
                 break;
             case "received":
                 pendingBytes -= command.bytes;
@@ -253,8 +259,19 @@ function runGameSocket(closeCode: typeof EWebSocketCloseCode_T) {
     };
 }
 
+function offerRetryProtocol(url: string): boolean {
+    const option = new URLSearchParams(location.search).get("cfRetry");
+    if (option !== null) return option !== "0";
+    if (!document.documentElement?.hasAttribute("data-direct-game-socket")) return true;
+
+    const endpoint = new URL(url, location.href);
+    if (endpoint.host !== location.host || !/^\/ws\/(?:[\w-]+\/)?game$/.test(endpoint.pathname)) return true;
+    return document.documentElement.hasAttribute("data-game-retry") && isTouchMode();
+}
+
 export class GameSocket {
-    protected readonly worker: Worker;
+    protected worker: Worker | SharedWorker;
+    private get channel() { return "port" in this.worker ? this.worker.port : this.worker; }
     protected state: number = WebSocket.CONNECTING;
     protected closeTimer = 0;
     protected handshakeTime = 0;
@@ -268,14 +285,27 @@ export class GameSocket {
     public onmessage: (event: MessageEvent) => void = null;
     public onclose: (event: CloseEvent) => void = null;
 
-    public constructor(url: string, cfRetry = new URLSearchParams(location.search).get("cfRetry") !== "0") {
-        // Keep Chromium's WebSocket receive pipe draining while the renderer handles game packets.
-        const source = URL.createObjectURL(new Blob([`(${runGameSocket.toString()})(${JSON.stringify(EWebSocketCloseCode_T)});`], { type: "text/javascript" }));
+    public constructor(url: string, cfRetry = offerRetryProtocol(url)) {
+        this.startWorker(url, cfRetry, typeof SharedWorker !== "undefined" && isTouchMode());
+    }
 
-        try { this.worker = new Worker(source, { name: "game-socket" }); }
-        finally { URL.revokeObjectURL(source); }
+    private startWorker(url: string, cfRetry: boolean, shared: boolean): void {
+        // A dedicated worker loses its socket when the phone tab is frozen. A fresh blob URL
+        // gives each SharedWorker a single owner: no other tab can keep this connection alive.
+        const run = `(${runGameSocket.toString()})(${JSON.stringify(EWebSocketCloseCode_T)},`;
+        const script = shared ? `self.onconnect = ({ ports: [port] }) => { self.onconnect = null; ${run}port); };` : `${run}self);`;
+        const source = URL.createObjectURL(new Blob([script], { type: "text/javascript" }));
 
-        this.worker.onmessage = ({ data: event }: MessageEvent<SocketEvent_T>) => {
+        try {
+            this.worker = shared ? new SharedWorker(source, { name: "game-socket" }) : new Worker(source, { name: "game-socket" });
+        } catch (error) {
+            if (shared) return this.startWorker(url, cfRetry, false);
+            throw error;
+        } finally { URL.revokeObjectURL(source); }
+
+        const worker = this.worker;
+        this.channel.onmessage = ({ data: event }: MessageEvent<SocketEvent_T>) => {
+            if (worker !== this.worker || this.state === WebSocket.CLOSED) return;
             switch (event.type) {
                 case "open":
                     if (this.state !== WebSocket.CONNECTING) return;
@@ -303,15 +333,30 @@ export class GameSocket {
                     break;
             }
         };
-        this.worker.onerror = event => {
+        worker.onerror = (event: ErrorEvent) => {
+            if (worker !== this.worker || this.state === WebSocket.CLOSED) return;
+            if ("port" in worker && this.state === WebSocket.CONNECTING) {
+                // Some browsers expose SharedWorker but reject blob scripts asynchronously.
+                event.preventDefault();
+                this.stopWorker();
+                try { return this.startWorker(url, cfRetry, false); }
+                catch (error) { console.error("[game-socket] Could not start dedicated worker:", error); }
+            }
             this.onerror?.(new Event("error"));
-            this.finishClose(EWebSocketCloseCode_T.AbnormalClosure, "", false, { source: "worker-error", message: event.message.slice(0, 512), line: event.lineno, column: event.colno });
+            this.finishClose(EWebSocketCloseCode_T.AbnormalClosure, "", false, { source: "worker-error", message: (event.message || "").slice(0, 512), line: event.lineno, column: event.colno });
         };
         this.post({ type: "connect", url, cfRetry });
     }
 
     protected post(command: SocketCommand_T, transfer?: Transferable[]) {
-        this.worker.postMessage(command, transfer || []);
+        this.channel.postMessage(command, transfer || []);
+    }
+
+    private stopWorker() {
+        if ("port" in this.worker) {
+            this.worker.port.postMessage({ type: "close" });
+            this.worker.port.close();
+        } else this.worker.terminate();
     }
 
     protected finishClose(code: number, reason: string, wasClean: boolean, details: SocketCloseDetails_T) {
@@ -320,7 +365,7 @@ export class GameSocket {
         this.state = WebSocket.CLOSED;
         this.retrying = false;
         window.clearTimeout(this.closeTimer);
-        this.worker.terminate();
+        this.stopWorker();
         this.onclose?.(new GameSocketCloseEvent({ code, reason, wasClean }, details));
     }
 

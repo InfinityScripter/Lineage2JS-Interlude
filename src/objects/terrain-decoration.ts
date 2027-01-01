@@ -1,8 +1,9 @@
-import Terrain from "./terrain";
+import type Terrain from "./terrain";
 import { Box3, BufferGeometry, Camera, DynamicDrawUsage, Frustum, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, Material, Matrix4, Scene, ShaderMaterial, Sphere, StaticDrawUsage, Vector3, WebGLRenderer } from "three";
 import { type ITerrainDecorationDecodeInfo, ESortOrder_T } from "@l2js/engine/contracts/terrain";
 import type { EnvWind_T } from "@l2js/engine/contracts/config";
 import type { default as TerrainWind, TerrainWindAllocation } from "../rendering/terrain-wind";
+import { isTouchMode } from "../touch/touch-mode";
 
 export type TerrainDecorationGroup_T = THREE.GeometryGroup & { decorationNear: number, decorationFar: number };
 
@@ -95,6 +96,7 @@ export class TerrainDecoration extends InstancedMesh {
     protected readonly sortPosition = new Vector3(Infinity, Infinity, Infinity);
     protected terrain?: Terrain;
     protected lightingRevision = -1;
+    private sharedMatrices: boolean;
 
     public constructor(public readonly sourceGeometry: BufferGeometry, material: Material | Material[], info: ITerrainDecorationDecodeInfo) {
         const geometry = sourceGeometry;
@@ -105,7 +107,8 @@ export class TerrainDecoration extends InstancedMesh {
         const geometryRadius = geometry.boundingSphere.center.length() + geometry.boundingSphere.radius;
         let boundsPadding = 0;
 
-        super(instanceGeometry, material, instanceCount);
+        super(instanceGeometry, material, 0);
+        this.count = instanceCount;
 
         this.name = info.name;
         this.terrainSegment = info.terrainSegment;
@@ -126,7 +129,9 @@ export class TerrainDecoration extends InstancedMesh {
             }
         }
 
-        (this.instanceMatrix.array as Float32Array).set(info.matrices);
+        // Most layers never enter the view. CPU wind can change their matrices directly, shader wind cannot.
+        this.sharedMatrices = isTouchMode() && (!this.windPlacements || !!this.windRotation);
+        this.instanceMatrix = new InstancedBufferAttribute(this.sharedMatrices ? info.matrices : info.matrices.slice(), 16);
         this.instanceMatrix.setUsage(this.drawOrder === ESortOrder_T.SORT_NoSort && (!this.windPlacements || this.windRotation) ? StaticDrawUsage : DynamicDrawUsage);
         this.instanceMatrix.needsUpdate = true;
 
@@ -160,9 +165,10 @@ export class TerrainDecoration extends InstancedMesh {
 
     public getWindPage() { return this.windAllocation?.page; }
 
-    public releaseWind() {
+    public dispose(): void {
         this.windAllocation?.dispose();
         this.windAllocation = undefined;
+        super.dispose(); // InstancedMesh owns its matrix buffer separately from geometry.
     }
 
     protected allocateWind(simulation: TerrainWind) {
@@ -273,6 +279,19 @@ export class TerrainDecoration extends InstancedMesh {
         return matrix;
     }
 
+    private writableMatrices(): Float32Array {
+        if (this.sharedMatrices) {
+            this.instanceMatrix.array = this.instanceMatrix.array.slice();
+            this.sharedMatrices = false;
+        }
+        return this.instanceMatrix.array as Float32Array;
+    }
+
+    public setMatrixAt(index: number, matrix: Matrix4) {
+        this.writableMatrices();
+        return super.setMatrixAt(index, matrix);
+    }
+
     public sortInstances(cameraPosition: Vector3) {
         const matrices = this.instanceMatrix.array as Float32Array, count = this.count;
         let sorted = true;
@@ -300,7 +319,7 @@ export class TerrainDecoration extends InstancedMesh {
         for (let i = 0; i < count && sorted; i++) sorted = keys[i] % count === i;
         if (sorted) return;
 
-        reorderInstances(matrices, 16, count);
+        reorderInstances(this.writableMatrices(), 16, count);
         reorderInstances(this.colorAttribute.array as Uint8Array, 3, count);
         reorderInstances(this.instanceOrder, 1, count);
         if (this.windRotation) {

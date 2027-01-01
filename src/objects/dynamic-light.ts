@@ -212,10 +212,11 @@ export class DynamicLight extends Object3D {
         const distance = center.distanceTo(this.lightPosition);
         const near = Math.max(0, distance - radius) + 1;
         const far = Math.min(this.lightRadius, distance + radius) - 1;
-        const nearAlpha = near / this.lightRadius, farAlpha = far / this.lightRadius;
+        const nearAlpha = Math.min(1 - 1e-4, Math.max(0, near / this.lightRadius)), farAlpha = Math.min(1 - 1e-4, Math.max(0, far / this.lightRadius));
         const nearIntensity = 1 / (2 * (2 * nearAlpha * nearAlpha * nearAlpha - 3 * nearAlpha * nearAlpha + 1));
         const farIntensity = 1 / (2 * (2 * farAlpha * farAlpha * farAlpha - 3 * farAlpha * farAlpha + 1));
-        const constant = Math.max(0, nearIntensity - (farIntensity - nearIntensity) / (far - near) * near);
+        const span = far - near;
+        const constant = Math.max(0, span > 1e-4 ? nearIntensity - (farIntensity - nearIntensity) / span * near : nearIntensity);
 
         target.attenuation.set(constant, (nearIntensity - constant) / near);
         if (!Number.isFinite(target.attenuation.x) || !Number.isFinite(target.attenuation.y)) throw new Error(`Invalid hardware light attenuation for '${this.name}'.`);

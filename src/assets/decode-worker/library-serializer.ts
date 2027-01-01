@@ -1,3 +1,6 @@
+import { getTranscodedLength, transcodeDDSToETC2 } from "../dds/etc-transcode";
+import { SharedFile } from "./shared-cache";
+
 const MAGIC = 0x4c324443; // "L2DC"
 const FORMAT_VERSION = 0;
 const HEADER_SIZE = 13;
@@ -5,7 +8,9 @@ const CHUNK_ENTRY_SIZE = 12;
 const ARRAY_BUFFER_KIND = 0xff;
 const CHUNK_ALIGNMENT = 8;
 const RANGE_GAP = 4096;
+const SHARED_RANGE_GAP = 65536; // a request costs more than these bytes
 const RANGE_SIZE = 16 * 1024 * 1024;
+const MOBILE_RANGE_SIZE = 4 * 1024 * 1024;
 const DECODE_FRAME_MS = 2;
 const DECODE_STEP_BATCH = 64;
 const BUFFER_COPY_CHUNK_SIZE = 256 * 1024;
@@ -75,8 +80,8 @@ class ByteWriter {
         let size = this.buffer.byteLength * 2;
         while (size < this.length + extra) size *= 2;
 
-        const next = new ArrayBuffer(size);
-        new Uint8Array(next).set(this.bytes.subarray(0, this.length));
+        const next = this.buffer.transfer?.(size) ?? new ArrayBuffer(size);
+        if (!this.buffer.transfer) new Uint8Array(next).set(this.bytes.subarray(0, this.length));
 
         this.buffer = next;
         this.view = new DataView(next);
@@ -126,7 +131,7 @@ class ByteWriter {
         this.length += written;
     }
 
-    public result(): Uint8Array {
+    public result() {
         return this.bytes.subarray(0, this.length);
     }
 }
@@ -201,15 +206,54 @@ export function serializeLibrary(root: any): Uint8Array {
     return encodeLibrary(root, null, false) as Uint8Array;
 }
 
-export function serializeLibraryBlob(root: any, seekable: SeekableLibrary_T = null): Blob {
-    return new Blob(serializeLibraryParts(root, seekable).parts as BlobPart[]);
+// Safari cannot read a large Blob of many parts back ("The I/O read operation failed"), so the bytes are joined here.
+export async function serializeLibraryBuffer(root: any, seekable: SeekableLibrary_T = null): Promise<ArrayBuffer> {
+    const { parts, byteLength } = serializeLibraryParts(root, seekable), result = new Uint8Array(byteLength);
+    let offset = 0;
+
+    for (const part of parts) {
+        const bytes = part instanceof Blob ? new Uint8Array(await part.arrayBuffer()) : part;
+
+        result.set(bytes, offset);
+        offset += bytes.length;
+    }
+
+    return result.buffer;
+}
+
+export function transcodeLibraryTextures(buffer: ArrayBuffer, maxSize: number): void {
+    for (const { offset, length } of readEntries(buffer, readHeader(buffer).chunkCount)) transcodeDDSToETC2(new Uint8Array(buffer, offset, length), maxSize);
 }
 
 export function serializeLibraryParts(root: any, seekable: SeekableLibrary_T = null): LibraryBytes_T {
     return encodeLibrary(root, seekable, true) as LibraryBytes_T;
 }
 
-function encodeLibrary(root: any, seekable: SeekableLibrary_T, asBlob: boolean): Uint8Array | LibraryBytes_T {
+// Only explicitly owned buffers may be moved or transcoded in place. Other
+// views and pixels can still be in use by a package or a queued decode.
+export async function serializeLibraryMessage(root: any, etc2Size?: number, owned?: WeakSet<ArrayBuffer>): Promise<{ buffer: ArrayBuffer, chunks: ArrayBuffer[] }> {
+    const { metadata, chunks } = encodeLibraryMetadata(root, null, true, source => {
+        const buffer = owned?.delete(source) ? source : source.slice(0);
+        if (!etc2Size) return buffer;
+        const bytes = new Uint8Array(buffer);
+        transcodeDDSToETC2(bytes, etc2Size);
+        const length = getTranscodedLength(bytes);
+        if (length > buffer.byteLength) throw new Error("Corrupt worker texture length");
+        return length === buffer.byteLength ? buffer : buffer.transfer?.(length) ?? buffer.slice(0, length);
+    });
+    const buffers: ArrayBuffer[] = [];
+
+    for (const { bytes, kind } of chunks) {
+        if (bytes instanceof Blob) buffers.push(await bytes.arrayBuffer());
+        else if (bytes.buffer instanceof ArrayBuffer && (kind === ARRAY_BUFFER_KIND || (bytes.byteLength === bytes.buffer.byteLength && owned?.delete(bytes.buffer))))
+            buffers.push(bytes.buffer);
+        else buffers.push(bytes.slice().buffer);
+    }
+
+    return { buffer: metadata.buffer.transfer?.(metadata.byteLength) ?? metadata.slice().buffer, chunks: buffers };
+}
+
+function encodeLibraryMetadata(root: any, seekable: SeekableLibrary_T, asBlob: boolean, copyBuffer?: (buffer: ArrayBuffer) => ArrayBuffer) {
     const writer = new ByteWriter();
     const memo = new Map<any, number>();
     const chunks: LibraryChunkSource_T[] = [];
@@ -253,13 +297,13 @@ function encodeLibrary(root: any, seekable: SeekableLibrary_T, asBlob: boolean):
         if (value instanceof ArrayBuffer || value instanceof Blob) {
             if (value instanceof Blob && !asBlob) throw new Error(`File-backed chunks require blob serialization.`);
 
-            const byteLength = value instanceof Blob ? value.size : value.byteLength;
+            const bytes = value instanceof Blob ? value : new Uint8Array(copyBuffer ? copyBuffer(value) : value);
 
             writer.u8(Tag.Chunk);
             writer.u8(ARRAY_BUFFER_KIND);
             writer.u32(chunks.length);
-            writer.u32(byteLength);
-            chunks.push({ kind: ARRAY_BUFFER_KIND, bytes: value instanceof Blob ? value : new Uint8Array(value) });
+            writer.u32(bytes instanceof Blob ? bytes.size : bytes.byteLength);
+            chunks.push({ kind: ARRAY_BUFFER_KIND, bytes });
             return;
         }
 
@@ -314,7 +358,11 @@ function encodeLibrary(root: any, seekable: SeekableLibrary_T, asBlob: boolean):
 
     write(Object.assign({}, root));
 
-    const metadata = writer.result();
+    return { metadata: writer.result(), chunks };
+}
+
+function encodeLibrary(root: any, seekable: SeekableLibrary_T, asBlob: boolean): Uint8Array | LibraryBytes_T {
+    const { metadata, chunks } = encodeLibraryMetadata(root, seekable, asBlob);
     const directorySize = chunks.length * CHUNK_ENTRY_SIZE;
     let length = HEADER_SIZE + directorySize + metadata.length;
 
@@ -399,6 +447,7 @@ class LibraryDecoder {
     protected root: any;
     protected isSynchronous = false;
     public copiedBytes = 0;
+    public hasInlineViews = false;
 
     protected readonly chunks: (index: number, kind: number, byteLength: number) => any;
 
@@ -449,6 +498,7 @@ class LibraryDecoder {
                 return value;
             }
             case Tag.TypedArray: {
+                this.hasInlineViews = true; // Older messages keep views into the original input.
                 const kind = this.reader.u8();
                 const byteLength = this.reader.u32();
                 const Constructor = TYPED_ARRAY_KINDS[kind] as any;
@@ -636,7 +686,9 @@ function createDecoder(buffer: ArrayBuffer, metadataOffset: number, entries: Lib
 
         if (copyChunks && kind !== ARRAY_BUFFER_KIND) return decodeChunk(kind, byteLength, buffer.slice(entry.offset, entry.offset + entry.length), 0);
 
-        return decodeChunk(kind, byteLength, buffer, entry.offset);
+        const length = kind === ARRAY_BUFFER_KIND ? getTranscodedLength(new Uint8Array(buffer, entry.offset, entry.length)) : byteLength;
+
+        return decodeChunk(kind, length, buffer, entry.offset);
     });
 }
 
@@ -658,10 +710,22 @@ export function deserializeLibrary(buffer: ArrayBuffer): any {
     return decoder.result();
 }
 
-export async function deserializeLibraryAsync(buffer: ArrayBuffer, copyChunks: boolean = false, yieldWork: () => Promise<number> = null): Promise<any> {
-    const { chunkCount } = readHeader(buffer);
-    const entries = readEntries(buffer, chunkCount);
-    const decoder = createDecoder(buffer, HEADER_SIZE + chunkCount * CHUNK_ENTRY_SIZE, entries, copyChunks);
+function createMessageDecoder(buffer: ArrayBuffer, chunks: ArrayBuffer[]): LibraryDecoder {
+    return new LibraryDecoder(buffer, 0, (index, kind, byteLength) => {
+        const chunk = chunks[index];
+        if (!chunk || chunk.byteLength !== byteLength) throw new Error("Corrupt worker chunk " + index);
+        return kind === ARRAY_BUFFER_KIND ? chunk : decodeChunk(kind, byteLength, chunk, 0);
+    });
+}
+
+export async function deserializeLibraryAsync(buffer: ArrayBuffer, copyChunks: boolean | "consume" = false, yieldWork: () => Promise<number> = null, chunks?: ArrayBuffer[]): Promise<any> {
+    let decoder: LibraryDecoder;
+    if (chunks) decoder = createMessageDecoder(buffer, chunks);
+    else {
+        const { chunkCount } = readHeader(buffer);
+        const entries = readEntries(buffer, chunkCount);
+        decoder = createDecoder(buffer, HEADER_SIZE + chunkCount * CHUNK_ENTRY_SIZE, entries, !!copyChunks);
+    }
 
     let budget = DECODE_FRAME_MS;
 
@@ -670,8 +734,12 @@ export async function deserializeLibraryAsync(buffer: ArrayBuffer, copyChunks: b
 
         do {
             decoder.copiedBytes = 0;
-            for (let i = 0; i < DECODE_STEP_BATCH && decoder.copiedBytes < BUFFER_COPY_CHUNK_SIZE; i++)
-                if (!decoder.step()) return decoder.result();
+            for (let i = 0; i < DECODE_STEP_BATCH && decoder.copiedBytes < BUFFER_COPY_CHUNK_SIZE; i++) {
+                if (decoder.step()) continue;
+                // A worker sector can leave hundreds of MiB waiting for GC after every chunk was copied.
+                if (copyChunks === "consume" && !decoder.hasInlineViews) buffer.transfer?.(0);
+                return decoder.result();
+            }
         } while (performance.now() < deadline);
 
         if (yieldWork) budget = await yieldWork() || DECODE_FRAME_MS;
@@ -680,6 +748,7 @@ export async function deserializeLibraryAsync(buffer: ArrayBuffer, copyChunks: b
 }
 
 function readBlob(blob: Blob): ArrayBuffer | Promise<ArrayBuffer> {
+    if (blob instanceof SharedFile) return blob.arrayBuffer();
     return fileReader ? fileReader.readAsArrayBuffer(blob) : blob.arrayBuffer();
 }
 
@@ -690,20 +759,25 @@ export async function openLibraryFile(file: Blob): Promise<SeekableLibrary_T> {
     if (metadataOffset + header.metadataLength > file.size) throw new Error(`Corrupt decode-cache metadata length '${header.metadataLength}'`);
 
     const prefix = await readBlob(file.slice(0, metadataOffset + header.metadataLength));
-    const entries = readEntries(prefix, header.chunkCount);
+    let decoder: LibraryDecoder;
+    try {
+        const entries = readEntries(prefix, header.chunkCount);
 
-    for (let i = 0; i < entries.length; i++)
-        if (entries[i].offset < metadataOffset + header.metadataLength || entries[i].offset + entries[i].length > file.size) throw new Error(`Corrupt decode-cache chunk '${i}'`);
+        for (let i = 0; i < entries.length; i++)
+            if (entries[i].offset < metadataOffset + header.metadataLength || entries[i].offset + entries[i].length > file.size) throw new Error(`Corrupt decode-cache chunk '${i}'`);
 
-    const decoder = new LibraryDecoder(prefix, metadataOffset, (index, kind, byteLength) => {
-        const entry = entries[index];
+        decoder = new LibraryDecoder(prefix, metadataOffset, (index, kind, byteLength) => {
+            const entry = entries[index];
 
-        if (!entry || entry.length !== byteLength) throw new Error(`Corrupt decode-cache chunk '${index}'`);
+            if (!entry || entry.length !== byteLength) throw new Error(`Corrupt decode-cache chunk '${index}'`);
 
-        return { isLibraryChunk: true, index, kind, byteLength } as LibraryChunkRef_T;
-    });
+            return { isLibraryChunk: true, index, kind, byteLength } as LibraryChunkRef_T;
+        });
 
-    return { file, library: decoder.readAll(), entries, values: new Map() };
+        return { file, library: decoder.readAll(), entries, values: new Map() };
+    } finally {
+        if (!decoder?.hasInlineViews) prefix.transfer?.(0);
+    }
 }
 
 function collectChunkRefs(root: any, values: Map<number, any>, containers: any[]): LibraryChunkRef_T[] {
@@ -749,17 +823,18 @@ function collectChunkRefs(root: any, values: Map<number, any>, containers: any[]
     return Array.from(refs.values());
 }
 
-function buildChunkRanges(seekable: SeekableLibrary_T, refs: LibraryChunkRef_T[]): LibraryChunkRange_T[] {
+function buildChunkRanges(seekable: SeekableLibrary_T, refs: LibraryChunkRef_T[], limit = RANGE_SIZE): LibraryChunkRange_T[] {
     refs.sort((a, b) => seekable.entries[a.index].offset - seekable.entries[b.index].offset);
 
     const ranges: LibraryChunkRange_T[] = [];
+    const gap = seekable.file instanceof SharedFile ? SHARED_RANGE_GAP : RANGE_GAP;
 
     for (const ref of refs) {
         const entry = seekable.entries[ref.index];
         const range = ranges[ranges.length - 1];
         const end = entry.offset + entry.length;
 
-        if (range && entry.offset - range.end <= RANGE_GAP && end - range.offset <= RANGE_SIZE) {
+        if (range && entry.offset - range.end <= gap && end - range.offset <= limit) {
             range.end = Math.max(range.end, end);
             range.refs.push(ref);
         } else {
@@ -807,7 +882,23 @@ export async function getLibraryChunkBlob(seekable: SeekableLibrary_T, ref: any,
     return new Blob([await readBlob(seekable.file.slice(entry.offset, entry.offset + entry.length))], { type: mimeType });
 }
 
-function hydrateLibraryRange(seekable: SeekableLibrary_T, range: LibraryChunkRange_T, buffer: ArrayBuffer): void {
+function hydrateLibraryRange(seekable: SeekableLibrary_T, range: LibraryChunkRange_T, buffer: ArrayBuffer, owned?: WeakSet<ArrayBuffer>): void {
+    if (owned) {
+        // A single chunk already lives in private storage. Split only combined reads.
+        const single = range.refs.length === 1;
+        try {
+            for (const ref of range.refs) {
+                const offset = seekable.entries[ref.index].offset - range.offset;
+                const chunk = single ? buffer : buffer.slice(offset, offset + ref.byteLength);
+                if (ref.kind !== ARRAY_BUFFER_KIND) owned.add(chunk);
+                seekable.values.set(ref.index, ref.kind === ARRAY_BUFFER_KIND ? chunk : decodeChunk(ref.kind, ref.byteLength, chunk, 0));
+            }
+        } finally {
+            if (!single) buffer.transfer?.(0);
+        }
+        return;
+    }
+
     const bytes = new Uint8Array(buffer);
     let length = 0, contiguous = true;
 
@@ -843,15 +934,20 @@ function hydrateLibraryRange(seekable: SeekableLibrary_T, range: LibraryChunkRan
     }
 }
 
-export async function hydrateLibraryFile(seekable: SeekableLibrary_T, root: any = seekable.library): Promise<any> {
+export async function hydrateLibraryFile(seekable: SeekableLibrary_T, root: any = seekable.library, owned?: WeakSet<ArrayBuffer>): Promise<any> {
     const containers: object[] = [];
     const refs = collectChunkRefs(root, seekable.values, containers);
-    const ranges = buildChunkRanges(seekable, refs);
+    const ranges = buildChunkRanges(seekable, refs, owned ? MOBILE_RANGE_SIZE : RANGE_SIZE);
+    let next = 0;
 
-    for (const range of ranges) {
-        const buffer = await readBlob(seekable.file.slice(range.offset, range.end));
-        hydrateLibraryRange(seekable, range, buffer);
+    async function readRanges(): Promise<void> {
+        while (next < ranges.length) {
+            const range = ranges[next++];
+            hydrateLibraryRange(seekable, range, await readBlob(seekable.file.slice(range.offset, range.end)), owned);
+        }
     }
+
+    await Promise.all(Array.from({ length: seekable.file instanceof SharedFile ? 6 : 1 }, readRanges));
 
     return replaceChunkRefs(root, seekable.values, containers);
 }
@@ -862,7 +958,8 @@ export function hydrateLibraryFileSync(seekable: SeekableLibrary_T, root: any = 
     const refs = collectChunkRefs(root, seekable.values, containers);
     const ranges = buildChunkRanges(seekable, refs);
     for (const range of ranges) {
-        const buffer = fileReader.readAsArrayBuffer(seekable.file.slice(range.offset, range.end));
+        const blob = seekable.file.slice(range.offset, range.end);
+        const buffer = blob instanceof SharedFile ? blob.readSync() : fileReader.readAsArrayBuffer(blob);
         hydrateLibraryRange(seekable, range, buffer);
     }
     return replaceChunkRefs(root, seekable.values, containers);

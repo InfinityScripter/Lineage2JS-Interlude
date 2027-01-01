@@ -1,5 +1,6 @@
 import waitForAreaLoad from "./world-loading";
 import type NetworkManager from "./network-manager";
+import { TownPrefetch } from "../assets/town-prefetch";
 import type PawnMovementComponent from "../physics/components/pawn-movement-component";
 import type NProjectileComponent from "../physics/components/projectile-component";
 import { Vector3 } from "three";
@@ -19,6 +20,7 @@ import PacketReader from "./packet-reader";
 import type { NetObject_T } from "./network-actors";
 import { setVector } from "./network-location";
 import { setLoadingProgress, loadingTexts } from "../loading-progress";
+import { isTouchMode } from "../touch/touch-mode";
 import type { Vector3Arr } from "@l2js/engine";
 
 type NetVehicle_T = { actor: Vehicle, actorReady: Promise<void>, objectId: number, position: Vector3, heading: number, destination: Vector3, moveSpeed: number, rotationSpeed: number, isStarted: boolean, riders: Map<number, Vector3> };
@@ -27,6 +29,7 @@ const VALIDATE_POSITION_INTERVAL = 1000;
 const STUCK_INTERVAL = 600;
 const STUCK_DISTANCE = 2;
 const USE_VERY_NARROW_FOG_FOR_TELEPORT = true;
+const DEFAULT_MOUNTS = [0, 12526, 12621]; // Wind Strider, Wyvern: Interlude names the mount only in Ride packets.
 
 const tmpLocation: GamePackets.Location_T = { x: 0, y: 0, z: 0 };
 
@@ -55,8 +58,13 @@ export class NetworkMovement {
     protected readonly teleportPosition = new Vector3();
     protected teleportPending = false;
     protected teleportLoading = false;
+    public retryDestination: (() => void) = null;
 
-    public constructor(protected readonly network: NetworkManager) {}
+    public readonly townPrefetch: TownPrefetch;
+
+    public constructor(protected readonly network: NetworkManager) {
+        this.townPrefetch = new TownPrefetch(network);
+    }
 
     public tick(currentTime: number): void {
         if (this.network.actors.missingSector) return;
@@ -297,6 +305,7 @@ export class NetworkMovement {
 
         setVector(object.position, this.readLocation(packet));
         const fast = packet.d() !== 0;
+        if (packet.getRemaining() >= 4) object.heading = packet.d();
         object.destination = null;
         object.pendingFly = null;
         object.pendingVehicleMove = null;
@@ -307,6 +316,10 @@ export class NetworkMovement {
 
         if (object.kind === "user") {
             this.network.actors.teleportGeneration++;
+            const render = this.network.getParent().getComponent("render");
+            void this.townPrefetch.request(...render.getSectorId(object.position), true);
+            this.retryDestination?.();
+            this.network.ui.setHunting(false); // the server stops auto hunting on a teleport
             this.network.actors.clearKnownObjects();
         }
 
@@ -356,11 +369,26 @@ export class NetworkMovement {
     }
 
     public cancelTeleport(): void {
+        this.townPrefetch.cancel();
+        this.retryDestination?.();
         this.teleportLoading = false;
         if (!this.teleportPending) return;
 
         this.teleportPending = false;
         this.network.getParent().getComponent("render").resetScreenFade();
+    }
+
+    protected waitForDestinationRetry(delay: number): Promise<void> {
+        return new Promise(resolve => {
+            const resume = () => {
+                if (this.retryDestination !== resume) return;
+                window.clearTimeout(timer);
+                this.retryDestination = null;
+                resolve();
+            };
+            const timer = window.setTimeout(resume, delay);
+            this.retryDestination = resume;
+        });
     }
 
     protected async finishTeleport() {
@@ -389,7 +417,7 @@ export class NetworkMovement {
         if (isRecovering) asset.setStreaming(render, true);
 
         const sector = render.getSector(render.player.position);
-        const isLoading = isRecovering || !sector || !sector.staticMeshGroup || !render.isSectorWarm(sector); // LoadTeleportMap 0x10567fa0 only loads, with progress, a destination sector that is not resident
+        const isLoading = isRecovering || !sector || !sector.hasFinishedLoading || !sector.staticMeshGroup || !render.isSectorWarm(sector); // LoadTeleportMap 0x10567fa0 only loads, with progress, a destination sector that is not resident
 
         render.cutCamera();
 
@@ -397,8 +425,15 @@ export class NetworkMovement {
             this.teleportLoading = true;
             render.setZoneMusicEnabled(false);
             this.network.ui.showLoading(true);
+            if (isTouchMode()) {
+                const previous = render.getLevel();
+                if (previous && previous !== sector && !previous.neverUnload) previous.releaseBatchBuffers();
+            }
 
-            await waitForAreaLoad(asset, render, () => this.network.actors.inWorld && generation === this.network.actors.teleportGeneration, USE_VERY_NARROW_FOG_FOR_TELEPORT ? 1 : undefined);
+            await this.network.session.waitForWorld(waitForAreaLoad(asset, render,
+                () => this.network.actors.inWorld && generation === this.network.actors.teleportGeneration,
+                USE_VERY_NARROW_FOG_FOR_TELEPORT ? 1 : undefined,
+                isTouchMode() && !this.network.isPlayingReplay() ? delay => this.waitForDestinationRetry(delay) : undefined));
 
             if (!this.network.actors.inWorld || generation !== this.network.actors.teleportGeneration) return;
             if (isRecovering) this.network.actors.resumeWorld(render.getSector(render.player.position));
@@ -407,9 +442,11 @@ export class NetworkMovement {
         this.network.actors.teleportInfoPending = true;
         this.network.session.game.appearing();
 
+        let infoAt = 0;
+
         // Lisvus Appearing sends the destination known list before UserInfo.
         while (this.network.actors.inWorld && generation === this.network.actors.teleportGeneration && (
-            this.network.actors.teleportInfoPending || !render.areProgramsReady() || this.network.actors.npcSpawnCount > 0 || this.network.actors.npcSpawnWaiters.length > 0)) {
+            this.network.actors.teleportInfoPending || !render.areProgramsReady() || this.network.actors.isWaitingForCharacters(infoAt ||= performance.now()))) {
             if (this.teleportLoading) {
                 setLoadingProgress(0.9, this.network.actors.teleportInfoPending ? loadingTexts.destinationResponse() : loadingTexts.nearbyCharacters(this.network.actors.npcSpawnCount + this.network.actors.npcSpawnWaiters.length));
             }
@@ -473,7 +510,7 @@ export class NetworkMovement {
     public onChairSit(packet: PacketReader) {
         const objectId = packet.d(), staticObjectId = packet.d();
 
-        if (objectId <= 0 || staticObjectId <= 0 || packet.getRemaining()) throw new Error("Invalid ChairSit payload.");
+        if (objectId <= 0 || staticObjectId <= 0) throw new Error("Invalid ChairSit payload.");
 
         const object = this.network.actors.objects.get(objectId);
 
@@ -551,7 +588,7 @@ export class NetworkMovement {
     public onStaticObject(packet: PacketReader) {
         const staticObjectId = packet.d(), objectId = packet.d();
 
-        if (staticObjectId <= 0 || objectId <= 0 || packet.getRemaining()) throw new Error("Invalid StaticObject payload.");
+        if (staticObjectId <= 0 || objectId <= 0) throw new Error("Invalid StaticObject payload.");
 
         this.network.actors.staticObjects.set(staticObjectId, objectId);
     }
@@ -862,7 +899,8 @@ export class NetworkMovement {
         }
 
         if (previous && previous.mountType === ride.mountType && previous.npcId === ride.npcId) return;
-        if (ride.npcId <= 0) throw new Error(`Mounted pawn '${ride.objectId}' has no NPC class.`);
+        if (ride.npcId <= 0) ride.npcId = previous && previous.mountType === ride.mountType ? previous.npcId : DEFAULT_MOUNTS[ride.mountType];
+        if (previous && previous.mountType === ride.mountType && previous.npcId === ride.npcId) return;
 
         this.endRide(ride.objectId);
         this.mounts.set(ride.objectId, ride);

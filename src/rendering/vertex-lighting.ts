@@ -63,12 +63,16 @@ export class VertexLighting {
     protected baseChanged = true;
     protected readonly onDispose = () => this.dispose();
     protected readonly onRestore = () => {
-        const shared = cachePrograms.get(this.gl);
-
-        if (shared && shared.program === this.program) cachePrograms.delete(this.gl);
+        // A visible batch can draw before its new transform feedback buffer is ready.
+        if (this.output) {
+            this.geometry.setAttribute("lighting", this.geometry.getAttribute("lightingSource"));
+            this.output = null;
+        }
+        this.buffers.length = this.textures.length = this.attributes.length = 0;
+        this.feedback = null;
+        this.vao = null;
         this.program = null;
         this.build = this.offsets ? this.create() : this.createTables();
-        this.render();
     };
 
     public constructor(protected readonly renderer: WebGLRenderer, protected readonly geometry: BufferGeometry, protected readonly glow: Float32Array, protected readonly lights: VertexLight_T[], protected readonly environmentStart: number, protected base: Uint8ClampedArray) {
@@ -164,6 +168,8 @@ export class VertexLighting {
         gl.uniform1i(gl.getUniformLocation(program, "indices"), 1);
         gl.uniform1i(gl.getUniformLocation(program, "lights"), 2);
         gl.uniform1ui(gl.getUniformLocation(program, "textureWidth"), this.width);
+        // The shared program can outlive every batch during travel.
+        this.renderer.domElement.addEventListener("webglcontextlost", () => cachePrograms.delete(gl), { once: true });
 
         return { program, matrixUniform: gl.getUniformLocation(program, "matrix") };
     }
@@ -176,8 +182,6 @@ export class VertexLighting {
         if (!shared) cachePrograms.set(gl, shared = this.createProgram()); // one link per context, each one stalls the GPU process
 
         this.program = shared.program;
-        this.buffers.length = this.textures.length = 0;
-        this.attributes.length = 0;
         this.matrixUniform = shared.matrixUniform;
         this.vao = gl.createVertexArray();
         for (let i = 0; i < 2; i++) {
@@ -205,10 +209,7 @@ export class VertexLighting {
         this.feedback = gl.createTransformFeedback();
         gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, this.feedback);
         gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, buffer);
-        if (this.output) {
-            this.output.setBuffer(buffer);
-            this.output.needsUpdate = true;
-        } else this.output = new GLBufferAttribute(buffer, gl.UNSIGNED_BYTE, 4, 1, this.glow.length, true);
+        this.output = new GLBufferAttribute(buffer, gl.UNSIGNED_BYTE, 4, 1, this.glow.length, true);
     }
 
     public update(matrix: Matrix4, base: Uint8ClampedArray, baseChanged: boolean, color: ColorByte, current: number, next: number, lerp: number): boolean {

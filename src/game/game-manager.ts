@@ -7,6 +7,8 @@ import RenderManager, { type HTMLViewportElement_T } from "../rendering/render-m
 import UIManager from "./ui-manager";
 import InputManager from "./input-manager";
 import NetworkManager from "../network/network-manager";
+import { IdleCrowdFrames } from "../touch/idle-crowd-frames";
+import { isTouchMode } from "../touch/touch-mode";
 import NConsoleWnd, { type GameGUI_T } from "../nwindow/nconsole-wnd";
 import Skin from "../nwindow/skin";
 import SkinTextures from "../nwindow/skin-textures";
@@ -35,6 +37,7 @@ export class GameManager implements IEngineComponent<GameManager> {
     protected readonly visibilityCallback: () => void;
     protected animationFrameHandle = 0;
     protected backgroundWorker: Worker = null;
+    private idleCrowd?: IdleCrowdFrames;
 
     protected constructor() {
         this.animationFrameCallback = this.onHandleAnimationFrame.bind(this);
@@ -79,6 +82,7 @@ export class GameManager implements IEngineComponent<GameManager> {
 
     public startTicking(currentTime: number): void {
         this.currentTime = this.lastTick = currentTime;
+        if (isTouchMode()) this.idleCrowd ??= new IdleCrowdFrames(window);
 
         for (const comp of this.components)
             comp.startTicking?.(this.lastTick);
@@ -189,8 +193,9 @@ export class GameManager implements IEngineComponent<GameManager> {
     protected onHandleAnimationFrame(currentTime: number): void {
         if (document.hidden || !document.hasFocus()) return;
 
+        this.animationFrameHandle = requestAnimationFrame(this.animationFrameCallback); // before the tick: one failed frame must not stop the world
+        if (this.idleCrowd?.shouldSkip(currentTime, this.manRender, this.manNetwork)) return;
         this.tick(currentTime);
-        this.animationFrameHandle = requestAnimationFrame(this.animationFrameCallback);
     }
 
     protected onVisibilityChange(): void {
@@ -201,13 +206,16 @@ export class GameManager implements IEngineComponent<GameManager> {
         }
 
         if (document.hidden || !document.hasFocus()) {
-            const url = URL.createObjectURL(new Blob(["setInterval(() => postMessage(0), 1000 / 30);"], { type: "text/javascript" }));
+            const url = URL.createObjectURL(new Blob(["onmessage = () => setTimeout(() => postMessage(0), 1000 / 30);"], { type: "text/javascript" }));
             const worker = this.backgroundWorker = new Worker(url);
 
             URL.revokeObjectURL(url);
             worker.onmessage = () => {
-                if ((document.hidden || !document.hasFocus()) && this.backgroundWorker === worker) this.tick(performance.now());
+                if (this.backgroundWorker !== worker) return;
+                worker.postMessage(0);
+                if (document.hidden || !document.hasFocus()) this.tick(performance.now());
             };
+            worker.postMessage(0);
         } else this.animationFrameHandle = requestAnimationFrame(this.animationFrameCallback);
     }
 }

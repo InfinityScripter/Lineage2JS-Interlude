@@ -88,11 +88,15 @@ export class MeshTerrainMaterial extends ShaderMaterial {
             layerCode.push(`${ws}layerMask = texture2D(layer${i}AlphaMap, vUv[MASK_UV_INDEX]);`);
             paramsCode.push(`${wsParams}uniform sampler2D layer${i}Map;`, `${wsParams}uniform sampler2D layer${i}AlphaMap;`);
 
-            uniforms[`layer${i}Map`] = new Uniform(layer.map.uniforms.map.texture);
-            uniforms[`layer${i}AlphaMap`] = new Uniform(layer.alphaMap.uniforms.map.texture);
+            const map = layer.map.uniforms.map.texture, alphaMap = layer.alphaMap.uniforms.map.texture;
+            uniforms[`layer${i}Map`] = new Uniform(map);
+            uniforms[`layer${i}AlphaMap`] = new Uniform(alphaMap);
 
-            layer.alphaMap.uniforms.map.texture.premultiplyAlpha = true;
-            layer.alphaMap.uniforms.map.texture.needsUpdate = true;
+            for (const texture of [map, alphaMap]) {
+                if (texture.premultiplyAlpha) continue;
+                texture.premultiplyAlpha = true;
+                texture.needsUpdate = true;
+            }
 
             layerCode.push(`${ws}layer = texture2D(layer${i}Map, vUv[${i + 1}]);`);
             // D3DDrv.dll RVA 0xb10b..0xb120 selects MODULATE alpha for transparent bitmaps.
@@ -107,9 +111,6 @@ export class MeshTerrainMaterial extends ShaderMaterial {
                 isFirst = true;
             }
             layerCode.push("");
-
-            layer.map.uniforms.map.texture.premultiplyAlpha = true;
-            layer.map.uniforms.map.texture.needsUpdate = true;
         });
 
         if (isOverlay) layerCode.push(`${ws}texelDiffuse = vec4(overlayAlpha > 0.0 ? overlayColor / overlayAlpha : vec3(0.0), overlayAlpha);`);

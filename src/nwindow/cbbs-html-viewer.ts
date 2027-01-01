@@ -1,7 +1,14 @@
 import NCHtmlViewer from "./nc-html-viewer";
 import SystemMessage_T from "./system-message";
 
+const towns = new Map<string, [number, number]>([
+    ["Giran", [22, 22]], ["Aden", [24, 18]], ["Goddard", [24, 16]], ["Rune", [21, 16]],
+    ["Dion", [20, 22]], ["Oren", [22, 19]], ["Gludio", [19, 21]], ["Schuttgart", [22, 13]],
+    ["Heine", [23, 24]], ["Gludin", [17, 22]], ["Hunters", [23, 20]]
+]);
+
 const boardTimerPeriod = 10000 * Math.fround(0.001);
+const TRAVEL_INTERVAL_MS = 300; // ServerBypass rejects commands for three 100 ms ticks without replying.
 
 const arrBoardTokens = ["ROOT_BID", "THREAD_ORDER", "BID", "STEP", "PARENT_BID", "CHAR_ID", "CHAR_NAME", "ACCOUNT_ID", "ACCOUNT_NAME", "WORLD_ID", "WRITER", "TITLE", "CONTENT", "POST_DATE", "MODIFY_DATE", "READ_COUNT", "STATUS", "IP", "COMMENT", "THREAD"];
 
@@ -14,13 +21,25 @@ function replaceBoardToken(html: string, index: number, value: string) {
 enum BoardMode_T { Html = 0, MultipartHtml = 1, Thread = 2, Edit = 3 }
 
 export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0, vtable 0x101a8eb0.
-    public boardPending = false;
+    private pendingBoardAction: string = null;
     public onVariableError: (id: number) => void = null;
     public isInvalidVariableName: (value: string) => boolean = null;
     protected readonly arrBoardParts = Array(9).fill("") as string[];
     protected readonly arrBoardCounts = [0, 0, 0];
     protected boardMode = BoardMode_T.Html;
     protected boardTimerElapsed = 0;
+    private travelAfter = 0;
+    private pendingTravel: { page: HTMLElement, target: string } = null;
+
+    public get boardPending() { return this.pendingBoardAction != null; }
+    public isRaidMap() { return this.servicePage?.dataset?.service === "raid"; }
+    public isLocatingRaid() { return this.isRaidMap() && this.pendingBoardAction?.startsWith("bypass _bbsraid locate "); }
+
+    // TownGuide sends BuyList or MultiSellList instead of a new board when the merchant is in range.
+    public finishShopList(listId: number) {
+        const choice = listId === 600018 ? "exchange" : String(listId);
+        if (this.pendingBoardAction === "bypass _bbsgmshop;" + choice) this.pendingBoardAction = null;
+    }
 
     public tick(deltaSeconds: number) { // Console Tick 0x1007fa5c: strict greater-than, subtract one interval.
         super.tick(deltaSeconds);
@@ -30,28 +49,90 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
         this.boardTimerElapsed = Math.fround(elapsed);
         if (elapsed > period) {
             this.boardTimerElapsed = Math.fround(elapsed - period);
-            this.boardPending = false;
+            this.pendingBoardAction = null;
         }
+
+        if (this.pendingTravel) {
+            const late = performance.now() - this.travelAfter;
+            if (late < 0) return;
+            const { page, target } = this.pendingTravel;
+            this.cancelPendingAction();
+            if (late < TRAVEL_INTERVAL_MS && page === this.servicePage && page.isConnected && !document.hidden && !this.element.parentElement.hidden)
+                this.dispatch(target);
+        }
+    }
+
+    protected bindBoardButton(button: HTMLElement, label: string, action: string) {
+        const town = towns.get(label);
+        if (!town || action !== "bypass _bbsteleport;" + label) return;
+
+        const serial = this.loadSerial;
+        let timer: number;
+        const start = () => {
+            window.clearTimeout(timer);
+            if (this.boardPending || serial !== this.loadSerial || !button.isConnected || this.element.parentElement.hidden) return;
+            void this.layer.getManager().getTownPrefetch().request(...town);
+        };
+        const leave = () => {
+            window.clearTimeout(timer);
+            if (!this.boardPending && serial === this.loadSerial) this.layer.getManager().getTownPrefetch().leave(...town);
+        };
+
+        button.addEventListener("pointerenter", event => {
+            if (event.pointerType !== "touch") timer = window.setTimeout(start, 180);
+        });
+        button.addEventListener("pointerdown", event => { if (event.button === 0) start(); });
+        button.addEventListener("focus", start);
+        button.addEventListener("touchstart", start, { passive: true });
+        button.addEventListener("pointerleave", event => { if (event.pointerType !== "touch") leave(); });
+        for (const event of ["pointercancel", "blur", "touchmove", "touchcancel"])
+            button.addEventListener(event, leave, { passive: true });
     }
 
     public resetBoardFragments() { this.arrBoardCounts.fill(0); }
 
-    public dispatchCommand(target: string): number { return super.dispatch(target); }
+    public waitForBoard(target = "") {
+        this.boardTimerElapsed = 0;
+        this.pendingBoardAction = target;
+    }
+
+    public cancelPendingAction() {
+        if (!this.pendingTravel) return;
+        this.pendingTravel = null;
+        this.pendingBoardAction = null;
+    }
+
+    public dispatchCommand(target: string): number {
+        this.cancelPendingAction();
+        return super.dispatch(target);
+    }
 
     public dispatch(target: string): number {
-        if (this.boardPending) return 0;
+        if (!target || this.boardPending) return 0;
+
+        // Only navigation and the existing town shortcut can wait out the server's bypass limit.
+        // Never replay a trade, respawn or party command.
+        if (this.servicePage && performance.now() < this.travelAfter &&
+            (target.startsWith("bypass _bbsteleport;") || /^bypass _bbstop;(gatekeeper|merchant|buffer)\/main\.html$/.test(target) ||
+                target === "bypass _bbsgmshop;mark" || /^bypass _bbsraid( (list|locate \d+) (all|alive|dead) \d+)?$/.test(target))) {
+            this.pendingTravel = { page: this.servicePage, target };
+            this.waitForBoard();
+            return 1;
+        }
 
         this.resetBoardFragments();
         const result = super.dispatch(target);
 
-        if (result === 1) this.boardPending = true;
+        if (result === 1) this.waitForBoard(target);
         return result;
     }
 
     public async setBoardHtml(html: string) { // 0x100421d0: counters count arrivals, including repeated IDs.
         if (!html) return;
+        this.cancelPendingAction();
+        this.travelAfter = performance.now() + TRAVEL_INTERVAL_MS;
         if (html[0] === "<") {
-            this.boardPending = false;
+            this.pendingBoardAction = null;
             this.boardMode = BoardMode_T.Html;
             await this.setHtml(html);
             return;
@@ -66,11 +147,11 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
             this.arrBoardCounts[index < 4 ? 0 : index < 6 ? 1 : 2]++;
         }
         if (this.arrBoardCounts[2] === 3) {
-            const content = this.arrBoardParts.slice(6).join("");
+            const content = this.arrBoardParts.slice(6).join("").replace(/(<\/html>)(null)+$/i, "$1"); // the server writes "null" for an empty part
 
             this.arrBoardParts.fill("", 6);
             this.arrBoardCounts[2] = 0;
-            this.boardPending = false;
+            this.pendingBoardAction = null;
             this.boardMode = BoardMode_T.MultipartHtml;
             await this.setHtml(content);
         }
@@ -84,13 +165,14 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
             content = replaceBoardToken(content, 19, this.arrBoardParts[3]);
             this.arrBoardParts.fill("", 0, 4);
             this.arrBoardCounts[0] = 0;
-            this.boardPending = false;
+            this.pendingBoardAction = null;
             this.boardMode = BoardMode_T.Thread;
             await this.setHtml(content);
         }
         if (this.arrBoardCounts[1] === 2) {
             let content = this.arrBoardParts[4], writer = "", title = "", body = "";
-            const arrValues = this.arrBoardParts[5].split("\x08").filter(value => value.length);
+            const arrFields = this.arrBoardParts[5].split("\x08");
+            const arrValues = arrFields.length > 17 ? arrFields : arrFields.filter(value => value.length); // a full list keeps its empty fields: a new clan notice has no text
 
             for (let i = 0; i < 17 && arrValues.length; i++) {
                 const value = arrValues[Math.min(i, arrValues.length - 1)];
@@ -102,7 +184,7 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
             }
             this.arrBoardParts.fill("", 4, 6);
             this.arrBoardCounts[1] = 0;
-            this.boardPending = false;
+            this.pendingBoardAction = null;
             this.boardMode = BoardMode_T.Edit;
             const serial = this.loadSerial + 1;
 
@@ -115,7 +197,7 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
                 for (; index < this.variables.length; index++) {
                     const variable = this.variables[index];
 
-                    if (!variable.isMultiline) {
+                    if (!variable.isMultiline && !variable.isList) {
                         variable.edit.setValue(variable.edit.getValue() + writer);
                         index++;
                         break;
@@ -125,7 +207,7 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
             for (; index < this.variables.length; index++) {
                 const variable = this.variables[index];
 
-                if (!variable.isMultiline && title) variable.edit.setValue(variable.edit.getValue() + title);
+                if (!variable.isMultiline && !variable.isList && title) variable.edit.setValue(variable.edit.getValue() + title);
             }
             if (body)
                 this.variables.forEach(variable => { if (variable.isMultiline) variable.edit.setValue(variable.edit.getValue() + body); });

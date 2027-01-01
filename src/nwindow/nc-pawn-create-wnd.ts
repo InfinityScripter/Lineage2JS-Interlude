@@ -1,4 +1,5 @@
 import { characterCreationRaces } from "../build-settings";
+import { hasTouchLayout, isTouchMode } from "../touch/touch-mode";
 import { FontType_T } from "./nwindow-canvas";
 import { NDOM_EDIT_TEXTURES, NDomLayer, NDomButton_T, NDomEdit_T } from "./ndom";
 import { SKIN_SLOTS } from "./skin-textures";
@@ -69,6 +70,11 @@ export class NCSelectCtrl { // NCSelectCtrl OnCreate 0x100ce7b0, OnPaint 0x100cc
         this.caption.hidden = true;
         this.prevButton = layer.button(this.element, width - 33, 1, 15, 15, TEX_PREV, TEX_PREV_DOWN, TEX_PREV, null, () => this.step(-1));
         this.nextButton = layer.button(this.element, width - 15, 1, 15, 15, TEX_NEXT, TEX_NEXT_DOWN, TEX_NEXT, null, () => this.step(1));
+        if (isTouchMode()) {
+            layer.place(this.prevButton, width - 24, 1);
+            layer.place(this.nextButton, width + 24, 1);
+            this.prevButton.style.scale = this.nextButton.style.scale = "2.8";
+        }
     }
 
     public getCount() { return this.options.length; }
@@ -124,19 +130,36 @@ export class NCPawnSetupWnd { // NCPawnSetupWnd OnCreate 0x100cf680, OnPaint 0x1
     public constructor(layer: NDomLayer, parent: HTMLElement) {
         const manager = layer.getManager();
 
-        this.element = layer.createWindow(24, 27, 256, 205, parent);
+        const touch = isTouchMode();
+        const width = touch ? 282 : 256, height = touch ? 360 : 205;
+        this.element = layer.createWindow(24, touch ? 12 : 27, width, height, parent);
         this.element.style.pointerEvents = "auto";
 
-        layer.tile(this.element, 0, 0, 256, 205, 0, 0, 256, 205, TEX_SETUP_BACK);
-        [[SysString_T.CharacterNameLabel, 20], [SysString_T.Race, 55], [SysString_T.Class, 79], [SysString_T.Gender, 103], [SysString_T.Hairstyle, 127], [SysString_T.HairColor, 151], [SysString_T.Face, 175]].forEach(([id, y]) => layer.text(this.element, manager.getSysString(id), TEXT_COLOR, FontType_T.SMALL, 33, y));
+        layer.tile(this.element, 0, 0, width, height, 0, 0, 256, 205, TEX_SETUP_BACK);
+        const label = manager.getSysString(SysString_T.CharacterNameLabel);
+        layer.text(this.element, label, TEXT_COLOR, FontType_T.SMALL, touch ? 16 : 33, touch ? 27 : 20);
+        this.nameEdit = layer.edit(this.element, touch ? 82 : 66, touch ? 14 : 17, touch ? 180 : 128, touch ? 38 : 17);
+        this.nameEdit.input.setAttribute("aria-label", label);
+        this.nameEdit.input.setAttribute("autocorrect", "off");
+        this.nameEdit.input.autocapitalize = "none";
+        if (touch) this.nameEdit.input.style.fontSize = "16px";
 
-        this.nameEdit = layer.edit(this.element, 66, 17, 128, 17);
-        this.raceCtrl = new NCSelectCtrl(layer, this.element, 86, 52, 136, 17);
-        this.classCtrl = new NCSelectCtrl(layer, this.element, 86, 76, 136, 17);
-        this.sexCtrl = new NCSelectCtrl(layer, this.element, 86, 100, 136, 17);
-        this.hairStyleCtrl = new NCSelectCtrl(layer, this.element, 86, 124, 136, 17);
-        this.hairColorCtrl = new NCSelectCtrl(layer, this.element, 86, 148, 136, 17);
-        this.faceCtrl = new NCSelectCtrl(layer, this.element, 86, 172, 136, 17);
+        const row = (id: SysString_T, index: number) => {
+            const name = manager.getSysString(id);
+            const y = touch ? 74 + index * 48 : 52 + index * 24;
+            layer.text(this.element, name, TEXT_COLOR, FontType_T.SMALL, touch ? 16 : 33, y + 3);
+            const ctrl = new NCSelectCtrl(layer, this.element, 86, y, 136, 17);
+
+            ctrl.element.setAttribute("role", "group");
+            ctrl.element.setAttribute("aria-label", name);
+            return ctrl;
+        };
+        this.raceCtrl = row(SysString_T.Race, 0);
+        this.classCtrl = row(SysString_T.Class, 1);
+        this.sexCtrl = row(SysString_T.Gender, 2);
+        this.hairStyleCtrl = row(SysString_T.Hairstyle, 3);
+        this.hairColorCtrl = row(SysString_T.HairColor, 4);
+        this.faceCtrl = row(SysString_T.Face, 5);
 
         this.raceCtrl.setOptions(characterCreationRaces.map(race => RACE_OPTIONS[race]));
         this.classCtrl.setOptions(CLASS_OPTIONS);
@@ -289,6 +312,7 @@ export class NCPawnCreateWnd { // NCPawnCreateWnd OnCreate 0x100cfbd0: character
         this.setup = new NCPawnSetupWnd(layer, this.element);
         this.info = new NCPawnInfoWnd(layer, this.element);
         this.functionWnd = new NCPawnCreateFunctionWnd(layer, this.element, () => this.create(), () => { if (this.onBack) this.onBack(); });
+        this.functionWnd.element.classList.add("ndom-create-menu");
 
         this.leftButton = this.createRoundButton(TEX_LEFT, TEX_LEFT_DOWN, null, isDown => { if (this.onRotate) this.onRotate(isDown ? 2 : 0); }); // flag 2 buttons (0x100cfd77): no implicit '_over' texture
         this.rightButton = this.createRoundButton(TEX_RIGHT, TEX_RIGHT_DOWN, null, isDown => { if (this.onRotate) this.onRotate(isDown ? -2 : 0); });
@@ -342,14 +366,17 @@ export class NCPawnCreateWnd { // NCPawnCreateWnd OnCreate 0x100cfbd0: character
 
     public placeOnScreen(screenWidth: number, screenHeight: number) { // NCWnd::MoveChildWindow 0x100351d0: round buttons anchored bottom-centre at dy -56, menu bottom-right (-34,-10).
         const width = screenWidth, height = screenHeight - BOTTOM_STRIP;
-        const centre = Math.trunc(width / 2 - 44 / 2), y = height - 44 - 56;
+        const centre = Math.trunc(width / 2 - 44 / 2), y = hasTouchLayout() ? screenHeight - 76 : height - 44 - 56;
 
         this.layer.place(this.element, 0, 0, width, height);
         this.layer.place(this.leftButton, centre - 66, y);
         this.layer.place(this.zoomInButton, centre, y);
         this.layer.place(this.zoomOutButton, centre, y);
         this.layer.place(this.rightButton, centre + 66, y);
-        this.layer.place(this.functionWnd.element, width - 120 - 34, height - 138 - 10);
+        this.layer.place(this.functionWnd.element, width - 120 - 34, hasTouchLayout() ? Math.max(208, screenHeight - 224) : height - 138 - 10);
+        const belowSetup = isTouchMode() ? 384 : 249;
+        if (screenHeight < belowSetup + 205) this.layer.place(this.info.element, width - 256 - 24, 0);
+        else this.layer.place(this.info.element, 24, belowSetup);
     }
 
     public setVisible(isVisible: boolean) { this.element.hidden = !isVisible; }

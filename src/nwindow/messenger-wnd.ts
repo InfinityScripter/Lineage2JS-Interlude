@@ -25,7 +25,7 @@ export class MessengerWnd {
     public static getTextures(friendsOnly = false) { return [TEX_BACK, TEX_FRIENDS, TEX_SELECTED, TEX_FOLDED, ...(friendsOnly ? [] : [TEX_LOGIN, TEX_LOGO, TEX_TAB, TEX_SMALL, `${TEX_SMALL}_down`, TEX_BIG, `${TEX_BIG}_down`, TEX_BACK_BUTTON, `${TEX_BACK_BUTTON}_down`]), ...NCFrameCtrl.getTextures(), ...L2FriendTree.getTextures(), ...L2ChatWnd.getTextures(), ...L2TaskWnd.getTextures()]; }
     public readonly element: HTMLDivElement;
     public readonly folded: HTMLDivElement;
-    public onSend: (peer: string, message: string) => void = null;
+    public onSend: (peer: string, message: string) => boolean | void = null;
     protected readonly msn: HTMLDivElement;
     protected readonly friends: HTMLDivElement;
     protected readonly login: HTMLDivElement;
@@ -277,7 +277,7 @@ export class MessengerWnd {
         if (friend && friend.isOnline) {
             if (!this.onSend) throw new Error(`Friend message sender is not initialized.`);
 
-            this.onSend(peer, message);
+            if (this.onSend(peer, message) === false) return;
             if (this.playerName) chat.addMessage(this.playerName, message);
         } else {
             // NWindow 0x10149dd0: English string-table +0x81b9c and format 0x101da040.

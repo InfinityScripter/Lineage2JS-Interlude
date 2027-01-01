@@ -134,6 +134,7 @@ export class NCCommunityWnd {
         this.element.focus();
     }
     public hide() {
+        this.viewer.cancelPendingAction();
         if (!this.folded.hidden) this.layer.place(this.element, this.folded.offsetLeft, this.folded.offsetTop);
         this.element.hidden = true;
         this.folded.hidden = true;
@@ -151,14 +152,14 @@ export class NCCommunityWnd {
             this.selectTab(0);
             this.hide();
             manager.playWindowSound();
-            this.viewer.boardPending = true;
+            this.viewer.waitForBoard();
         }
     }
 
-    public openClan() {
-        this.submit(arrActions[3]);
+    public openTab(index: number, action = arrActions[index]) {
+        this.submit(action);
         this.show();
-        this.selectTab(3);
+        this.selectTab(index);
     }
 
     public async setBoard(actions: string[], content: string) {

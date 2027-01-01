@@ -1,4 +1,4 @@
-import { expandBillboardBounds } from "./static-mesh-lod";
+import { expandBillboardBounds, getBillboards } from "./static-mesh-lod";
 import type DynamicLight from "./dynamic-light";
 import type BaseEmitter from "./emitters/base-emitter";
 import type BaseActor from "../base-actor";
@@ -28,6 +28,7 @@ import type { ScriptObjectFactory_T } from "../game/script-component";
 
 import { ColorByte } from "../utils/color-byte";
 import UnScriptVM, { getProperty, setProperty, setLevelActors, registerLevelActor, updateLevelActor, unregisterLevelActor, type ScriptHost_T, type ScriptValue_T, type ScriptTraceQuery_T, type ScriptTraceResult_T } from "../ue-script/vm";
+import { ScriptPropertyMap } from "../ue-script/script-properties";
 import type { DecodeLibrary, Vector3Arr, ColorArr, IAmbientSoundObjectDecodeInfo } from "@l2js/engine";
 import type { LightType_T, LightEffect_T } from "@l2js/engine/contracts/light";
 import type { IMusicVolumeDecodeInfo, IWaterVolumeDecodeInfo, PhysicsVolumeDecodeInfo_T } from "@l2js/engine/contracts/volume";
@@ -236,7 +237,7 @@ export function getBatchBounds(geometry: BufferGeometry, source: BatchBounds_T["
     if (cached && cached.count === group.count) return cached.bounds;
 
     const bounds = new Box3();
-    const billboard = geometry.attributes.lodBillboard;
+    const billboard = getBillboards(geometry);
     for (let i = group.start, end = Math.min(group.start + group.count, source.length); i < end; i++) {
         bounds.expandByPoint(tmpVec3.fromBufferAttribute(position, source[i]));
         if (billboard) expandBillboardBounds(bounds, billboard, source[i]);
@@ -868,6 +869,7 @@ export class SectorObject extends GameObject {
         }
 
         this.hasInitializedL2GameEvents = true;
+        for (const info of this.arrLevelActorRecords) if (info) ScriptPropertyMap.shareRecord(info);
         for (const [id, value] of this.arrPendingL2GameEvents) this.l2EventTrigger(id, value);
         this.arrPendingL2GameEvents.length = 0;
     }
@@ -1070,10 +1072,14 @@ export class SectorObject extends GameObject {
         return null;
     }
 
-    public getLevelActor(index: number): ScriptHost_T | null {
+    public getLevelActor(index: number, iteratorClass?: string): ScriptHost_T | null {
         if (!Number.isInteger(index) || index < 0 || index >= this.arrLevelActors.length) throw new Error(`Invalid actor slot '${index}' in '${this.name}'`);
         if (this.arrLevelActors[index] !== undefined) return this.arrLevelActors[index];
         if (!this.staticMeshGroup) throw new Error(`Level actors in '${this.name}' are not ready`);
+
+        // A class query should not construct every unrelated static mesh and start its scripts.
+        const info = this.arrLevelActorRecords[index];
+        if (iteratorClass && !this.scriptVM.isClassChildOf(info.scriptClassId, iteratorClass)) return null;
 
         if (!this.levelActorHostsReady) {
             this.traverse((object: any) => {
@@ -1083,7 +1089,6 @@ export class SectorObject extends GameObject {
             this.levelActorHostsReady = true;
         }
 
-        const info = this.arrLevelActorRecords[index];
         let actor = this.cacheLevelActorObjects.get(info.uuid);
         const mesh = this.staticMeshMap.get(info.uuid) as any;
 
@@ -1123,6 +1128,18 @@ export class SectorObject extends GameObject {
         }
 
         return actors;
+    }
+
+    // The fade has finished. Keep the CPU data and level actors until the
+    // destination is ready. Three can upload these private batches again on a return.
+    public releaseBatchBuffers(): void {
+        if (!this.staticMeshGroup) return;
+        for (const object of this.staticMeshGroup.children) {
+            const mesh = object as LitActorMesh;
+            if (!mesh.isBatch) continue;
+            mesh.releaseLighting();
+            mesh.geometry.dispose();
+        }
     }
 
     public releaseLevelActors(): void {
@@ -1312,12 +1329,12 @@ export class SectorObject extends GameObject {
         return entry.uri;
     }
 
-    public getSoundData(soundName: string): Uint8Array | Blob {
+    public getSoundData(soundName: string): string | Uint8Array | Blob {
         const entry = (this as any).decodeLibrary?.soundBlobCache?.get(soundName);
 
-        if (!entry?.data) throw new Error(`Sector '${this.name}' has no decoded sound '${soundName}'.`);
-
-        return entry.data;
+        if (entry?.data) return entry.data;
+        if (entry?.uri?.startsWith("prepared/")) return entry.uri;
+        throw new Error(`Sector '${this.name}' has no decoded sound '${soundName}'.`);
     }
 
     public getPermeatingLights(bounds: Box3, target: string[], forcedRegionTag: string = "None", forcedRegion: number = 0): string[] {

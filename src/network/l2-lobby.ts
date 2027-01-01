@@ -1,6 +1,6 @@
-import { Object3D, Vector3 } from "three";
+import { Color, Object3D, Vector2, Vector3 } from "three";
 import BaseActor from "../base-actor";
-import { EActorViewType_T } from "@l2js/engine/contracts/actor";
+import { EActorViewType_T, EPhysics_T } from "@l2js/engine/contracts/actor";
 import { PawnMeshType_T } from "@l2js/engine/contracts/pawn";
 import type PawnRenderableComponent from "../rendering/components/pawn-renderable-component";
 import MatineePlayer from "../rendering/camera/matinee-player";
@@ -9,12 +9,29 @@ import type { SectorObject, ZoneObject } from "../objects/zone-object";
 import type { Appearance_T, Race_T } from "./game-packets";
 import type { PawnCreateSelection_T } from "../nwindow/nc-pawn-create-wnd";
 import type { LobbyPawnLabel_T } from "../nwindow/nc-lobby-wnd";
+import type { PictureLight_T } from "../rendering/screen-picture";
+import type { PawnLight_T } from "../rendering/components/pawn-light-component";
 
 type AppearanceLoader_T = (appearance: Appearance_T, actor: BaseActor, deferSoundsAndEffects?: boolean) => Promise<void>;
 
 const LOBBY_LEVEL = "lobby";
 const SELECTED_SPOT = 7; // Logongrp rows: 0..6 select slots, 7 the spot a selected pawn walks to (Engine.dll SelectedCharacterNum 0x1042d540).
 const MAX_SELECT_PAWNS = 7;
+const SELECTED_FLOOR = -6251.6; // the floor under the selected spot, a picture has none
+const SELECT_FOV = 50;
+/** What the lobby level throws on the selected spot: two torches, the blue window and the hall. */
+const SELECTED_LIGHT: PictureLight_T = {
+    ambient: [70, 70, 70],
+    lights: ([
+        [-16595.3, 238677.7, -6172.9, 0.196, 0.159, 0.114, 275, 0, 0.00736],
+        [-16773.7, 238881.1, -6022.4, 0.059, 0.085, 0.135, 3225, 0.48072, 0.0001034],
+        [-16604.1, 238489.3, -6108.2, 0.196, 0.159, 0.114, 275, 0, 0.00908],
+        [-16831, 239759, -6029, 0.212, 0.167, 0.09, 1625, 0, 0.00231]
+    ]).map(([x, y, z, r, g, b, radius, constant, linear]): PawnLight_T => ({
+        owner: null, position: new Vector3(x, y, z), direction: new Vector3(), targetPosition: null, cone: -1,
+        color: new Color(r, g, b), radius, lifeTime: 0, attenuation: new Vector2(constant, linear), pulse: null
+    }))
+};
 const SPAWN_TRACE_HEIGHT = 60; // InsertSelectCharacterInfo traces down from Z+60 (0x1042ef1f, 0x107ccf44); the rows sit at floor height.
 const PREVIEW_ROW_OFFSET = 8; // SpawnDefaultCharacter 0x1042e450: preview pawn i = race*4 + class*2 + sex stands at Logongrp row 8+i.
 const PREVIEW_CLASS_IDS = [[0, 10], [18, 25], [31, 38], [44, 49], [53, 53]]; // Pawn table 0x1093cec8 base class ids per race: fighter, mystic.
@@ -45,20 +62,25 @@ export class L2Lobby {
     protected enterPromise: Promise<void> = null;
     protected backdropPlanes: [Object3D, Vector3][] = [];
     protected isBackdropExpanded = false;
+    protected pictureZoomed = false;
+    protected isPicture = false; // phones: a still picture of the scene, only the character is drawn
+    protected characters: Appearance_T[] = [];
     protected readonly onResize: () => void;
 
     public constructor(game: GameManager, loadAppearance: AppearanceLoader_T) {
         this.manGame = game;
         this.loadAppearance = loadAppearance;
-        this.onResize = this.resizeBackdrop.bind(this);
+        this.onResize = () => this.isPicture ? this.framePicturePawn(this.pictureZoomed) : this.resizeBackdrop();
     }
 
-    public isActive() { return !!this.sector; }
+    public isActive() { return !!this.sector || this.isPicture; }
+    public hasPicture() { return this.isPicture; }
 
     public async enter(spots: [number, number, number, number][]) {
         this.spots = spots;
 
-        if (this.sector) return;
+        if (this.sector || this.isPicture) return;
+        if (this.manGame.getComponent("asset").lobbyPictures) return this.enterPicture();
         if (this.enterPromise) return this.enterPromise;
 
         this.enterPromise = this.load(spots);
@@ -68,6 +90,50 @@ export class L2Lobby {
         } finally {
             this.enterPromise = null;
         }
+    }
+
+    protected enterPicture(): void {
+        const render = this.manGame.getComponent("render");
+
+        this.manGame.getComponent("asset").setStreaming(render, false);
+        render.getEnvironment().setEntryMap(true);
+        render.getEnvironment().setTimeToLobbyTime();
+        this.manGame.getComponent("input").setCameraLocked(true);
+        render.player.visible = false;
+        this.isPicture = true;
+        window.addEventListener("resize", this.onResize);
+    }
+
+    protected showPicture(name: "login" | "select"): void {
+        const render = this.manGame.getComponent("render"), { [name]: url } = this.manGame.getComponent("asset").lobbyPictures;
+
+        this.clearPawns();
+        render.setPicture(url, SELECT_FOV, SELECTED_LIGHT);
+        this.framePicturePawn(false);
+        void render.audioManager.playMusic(name === "login" ? LOGIN_SCREEN_MUSIC : CHARACTER_SELECT_MUSIC, true, true);
+    }
+
+    // With no recorded camera, centre the model above the bottom controls of the 2:1 backdrop.
+    protected framePicturePawn(close: boolean) {
+        const render = this.manGame.getComponent("render"), [x, y] = this.spots[SELECTED_SPOT];
+        const { camera } = this.manGame.getComponent("asset").lobbyPictures;
+        this.pictureZoomed = close;
+        if (camera) {
+            render.camera.position.fromArray(camera.position);
+            render.camera.quaternion.fromArray(camera.quaternion);
+            if (close) render.camera.position.lerp(new Vector3(x, y, SELECTED_FLOOR + 71), 0.55);
+        } else {
+            // ScreenPicture crops from the top. Back up on wide screens and keep the bottom of the frame fixed.
+            const distance = close ? 84 : 180;
+            const extra = distance * Math.max(0, render.camera.aspect / 2 - 1);
+            // In the portrait, aim just below eye level even for dwarves and orcs.
+            const actor = close ? this.getCreatePawn() : null;
+            const height = close ? (actor?.parent ? actor.getCollisionHeight() * 1.5 : 34) : 22;
+            const z = SELECTED_FLOOR + height + extra * Math.tan(SELECT_FOV * Math.PI / 360) / 2;
+            render.camera.position.set(x + distance + extra, y, z);
+            render.camera.lookAt(x, y, z);
+        }
+        render.needsUpdate = true;
     }
 
     protected async load(spots: [number, number, number, number][]) {
@@ -92,13 +158,8 @@ export class L2Lobby {
 
         render.skyRenderer.setSkyZone(skyZone);
         render.setHorizontalFov(50);
-        this.backdropPlanes = ["StaticMeshActor1", "StaticMeshActor43", "StaticMeshActor90"].map(name => { // widescreen fix
-            const object = skyZone.getObjectByName(name);
-
-            if (!object) throw new Error(`Lobby backdrop '${name}' is missing`);
-
-            return [object, object.scale.clone()];
-        });
+        this.backdropPlanes = ["StaticMeshActor1", "StaticMeshActor43", "StaticMeshActor90"].map(name => skyZone.getObjectByName(name)) // widescreen fix
+            .filter(object => object).map(object => [object, object.scale.clone()]); // the Interlude lobby has none of them
         this.resizeBackdrop();
         window.addEventListener("resize", this.onResize);
         this.matinee = new MatineePlayer(render.camera, scenes);
@@ -118,7 +179,7 @@ export class L2Lobby {
     }
 
     public leave() {
-        if (!this.sector) return;
+        if (!this.sector && !this.isPicture) return;
 
         const asset = this.manGame.getComponent("asset"), render = this.manGame.getComponent("render");
 
@@ -131,7 +192,9 @@ export class L2Lobby {
         render.skyRenderer.setSkyZone(null);
         render.setHorizontalFov();
         void render.audioManager.stopMusic();
-        asset.unloadAlwaysLoaded(render, LOBBY_LEVEL, this.sector);
+        render.setPicture(null);
+        this.isPicture = false;
+        if (this.sector) asset.unloadAlwaysLoaded(render, LOBBY_LEVEL, this.sector);
         asset.setStreaming(render, true);
         this.manGame.getComponent("input").setCameraLocked(false);
         render.player.visible = true;
@@ -140,6 +203,7 @@ export class L2Lobby {
     }
 
     public showLogin() {
+        if (this.isPicture) return this.showPicture("login");
         this.clearPawns();
         this.manGame.getComponent("render").skyRenderer.setSkyZoneCloudsVisible(false);
         this.manGame.getComponent("render").setHorizontalFov(50, 4 / 3); // widescreen fix
@@ -150,6 +214,8 @@ export class L2Lobby {
     }
 
     public async showSelect(characters: Appearance_T[], lastUsed = -1) {
+        this.characters = characters;
+        if (this.isPicture) return this.showPicture("select");
         const render = this.manGame.getComponent("render");
         render.skyRenderer.setSkyZoneCloudsVisible(true);
         render.setHorizontalFov(50);
@@ -187,8 +253,10 @@ export class L2Lobby {
         }));
     }
 
-    public select(index: number) {
+    public select(index: number): void {
         if (index === this.selected) return;
+
+        if (this.isPicture) { void this.showPictureCharacter(index); return; }
 
         const previous = this.pawns[this.selected];
 
@@ -202,6 +270,38 @@ export class L2Lobby {
         const pawn = this.pawns[index];
 
         if (pawn && pawn.parent) this.moveToSelectedSpot(pawn);
+    }
+
+    protected async showPictureCharacter(index: number): Promise<void> {
+        this.clearPawns();
+        this.selected = index;
+        if (index < 0) return;
+
+        const render = this.manGame.getComponent("render"), generation = this.generation, actor = this.pawns[index] = new BaseActor(render), [x, y, z] = this.spots[SELECTED_SPOT];
+
+        actor.position.set(x, y, z);
+        this.loadingPawns.add(actor);
+        try {
+            await this.loadAppearance(this.characters[index], actor, true);
+        } catch (error) {
+            if (generation !== this.generation) return;
+            this.clearPawns();
+            console.warn("[lobby] Could not load the character preview.", error);
+            return;
+        } finally {
+            this.loadingPawns.delete(actor);
+        }
+        if (generation !== this.generation) return;
+
+        this.placePicturePawn(actor);
+    }
+
+    protected placePicturePawn(actor: BaseActor) {
+        const render = this.manGame.getComponent("render"), [x, y] = this.spots[SELECTED_SPOT];
+        render.addPawn(actor);
+        actor.setUnrealScriptProperty("Physics", EPhysics_T.PHYS_None);
+        actor.position.z = SELECTED_FLOOR;
+        actor.setRotationYaw(Math.atan2(render.camera.position.y - y, render.camera.position.x - x) * 32768 / Math.PI);
     }
 
     protected moveToSelectedSpot(pawn: BaseActor) {
@@ -222,7 +322,7 @@ export class L2Lobby {
         for (let i = 0; i < this.pawns.length; i++) {
             const pawn = this.pawns[i];
 
-            if (!pawn.parent) continue;
+            if (!pawn?.parent) continue;
 
             tmpLabelPosition.copy(pawn.position);
             tmpLabelPosition.z += pawn.getCollisionHeight() * 1.5 + 7; // NWindow 0x1009c885: Location.Z (cylinder centre, CollisionHeight above the feet) + CollisionHeight * 0.5 + 7.
@@ -237,13 +337,17 @@ export class L2Lobby {
         return labels;
     }
 
-    public showCreate() {
+    public async showCreate() {
+        this.createSelection = null;
+        if (this.isPicture) {
+            this.clearPawns();
+            return;
+        }
         this.manGame.getComponent("render").skyRenderer.setSkyZoneCloudsVisible(false);
         this.manGame.getComponent("render").setHorizontalFov(50, 4 / 3); // widescreen fix
         this.isBackdropExpanded = true;
         this.resizeBackdrop();
         this.clearPawns();
-        this.createSelection = null;
         this.createStage = 0;
         this.matinee.trigger("Char_Create_Warp");
         void this.manGame.getComponent("render").audioManager.playMusic(LOGIN_SCREEN_MUSIC, true, true); // SetState 0x1042e1d0: 4 -> 3 plays S28_F.
@@ -269,14 +373,14 @@ export class L2Lobby {
     protected async spawnPreview(race: Race_T, isMystic: boolean, sex: number, hairStyle: number, hairColor: number, face: number) {
         const render = this.manGame.getComponent("render");
         const index = this.getPreviewIndex(race, isMystic, sex);
-        const [x, y, z, yaw] = this.spots[PREVIEW_ROW_OFFSET + index];
+        const [x, y, z, yaw] = this.spots[this.isPicture ? SELECTED_SPOT : PREVIEW_ROW_OFFSET + index];
         const generation = this.generation;
         let actor = this.previewPawns.get(index);
         const isNew = !actor;
 
         if (isNew) {
             actor = new BaseActor(render);
-            actor.position.set(x, y, z + SPAWN_TRACE_HEIGHT);
+            actor.position.set(x, y, this.isPicture ? SELECTED_FLOOR : z + SPAWN_TRACE_HEIGHT);
             this.previewPawns.set(index, actor);
         }
 
@@ -286,13 +390,18 @@ export class L2Lobby {
         this.loadingPawns.add(actor);
 
         try {
-            await this.loadAppearance({ race, sex, classId: PREVIEW_CLASS_IDS[race][isMystic ? 1 : 0], hairStyle, hairColor, face, enchantLevel: 0, paperdoll: new Array(16).fill(0) }, actor);
+            await this.loadAppearance({ race, sex, classId: PREVIEW_CLASS_IDS[race][isMystic ? 1 : 0], hairStyle, hairColor, face, enchantLevel: 0, paperdoll: new Array(16).fill(0) }, actor, this.isPicture);
         } finally {
             if (this.previewLoads.get(actor) === request) this.loadingPawns.delete(actor);
         }
 
         if (generation !== this.generation) return;
         if (this.previewLoads.get(actor) !== request || actor.parent) return;
+        if (this.isPicture) {
+            this.placePicturePawn(actor);
+            if (this.pictureZoomed) this.framePicturePawn(true); // zoom pressed while the model was loading
+            return;
+        }
 
         const height = actor.getCollisionHeight(), radius = actor.getCollisionRadius();
         // SpawnDefaultCharacter 0x1042e6fb..0x1042e7cf traces Z+60 to the row before placement.
@@ -328,6 +437,22 @@ export class L2Lobby {
     }
 
     public async previewCreate(selection: PawnCreateSelection_T) { // NWindow 0x100cdee0: stage-specific scene tags and reverse flag.
+        if (this.isPicture) {
+            const { race, isMystic, step } = selection;
+            const sex = Math.max(0, selection.sex);
+            const index = this.getPreviewIndex(race, isMystic, sex);
+            const reset = step !== "appearance" && this.createSelection?.step === "appearance";
+            if (!this.previewPawns.has(index) || reset) this.clearPawns();
+            this.createSelection = selection;
+            if (step !== "appearance") {
+                this.framePicturePawn(false);
+                const actor = this.previewPawns.get(index);
+
+                if (actor && (actor.parent || this.loadingPawns.has(actor))) return; // a failed one loads again
+            }
+            return this.spawnPreview(race, isMystic, sex, Math.max(0, selection.hairStyle), Math.max(0, selection.hairColor), Math.max(0, selection.face));
+        }
+
         const race = RACE_EVENT_NAMES[selection.race];
         const previous = this.createSelection;
 
@@ -379,12 +504,16 @@ export class L2Lobby {
         await this.spawnPreview(selection.race, selection.isMystic, selection.sex, selection.hairStyle, selection.hairColor, selection.face);
     }
 
-    public rotateCreate(direction: number) { // DefaultCharacterTurn / Stop 0x1042d880 / 0x1042d8d0 use APawn's keyboard rotation.
+    protected getCreatePawn() {
         const selection = this.createSelection;
 
-        if (!selection || selection.sex < 0) return;
+        if (!selection || selection.sex < 0) return null;
 
-        const actor = this.previewPawns.get(this.getPreviewIndex(selection.race as Race_T, selection.isMystic, selection.sex));
+        return this.previewPawns.get(this.getPreviewIndex(selection.race as Race_T, selection.isMystic, selection.sex));
+    }
+
+    public rotateCreate(direction: number) { // DefaultCharacterTurn / Stop 0x1042d880 / 0x1042d8d0 use APawn's keyboard rotation.
+        const actor = this.getCreatePawn();
 
         if (!actor || !actor.parent) return;
 
@@ -393,6 +522,7 @@ export class L2Lobby {
     }
 
     public zoomCreate(isIn: boolean) {
+        if (this.isPicture) return this.framePicturePawn(isIn);
         const selection = this.createSelection;
 
         if (!selection || selection.sex < 0) return;
@@ -402,7 +532,7 @@ export class L2Lobby {
         this.triggerScene(`${race}_${klass[0]}${SEX_EVENT_NAMES[selection.sex]}_CHEST`, !isIn);
     }
 
-    public triggerScene(tag: string, isReverse = false) { if (this.matinee.hasScene(tag)) this.matinee.trigger(tag, isReverse); }
+    public triggerScene(tag: string, isReverse = false) { if (this.matinee?.hasScene(tag)) this.matinee.trigger(tag, isReverse); }
 
     protected clearPawns() {
         const render = this.manGame.getComponent("render");
@@ -410,7 +540,7 @@ export class L2Lobby {
         this.generation++;
         this.pendingRestYaws.clear();
 
-        for (const pawn of [...this.pawns, ...this.previewPawns.values()]) {
+        for (const pawn of [...this.pawns.filter(Boolean), ...this.previewPawns.values()]) {
             if (pawn.parent) render.removePawn(pawn);
             else pawn.release();
         }
@@ -421,6 +551,7 @@ export class L2Lobby {
     }
 
     public tick(deltaTime: number) {
+        if (this.isPicture && (this.getSelectedPawn()?.parent || this.previewPawns.size)) this.manGame.getComponent("render").needsUpdate = true;
         if (this.matinee && this.matinee.tick(deltaTime / 1000)) this.manGame.getComponent("render").needsUpdate = true;
 
         for (const [pawn, yaw] of this.pendingRestYaws) {

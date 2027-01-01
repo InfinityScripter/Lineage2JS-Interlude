@@ -1,6 +1,7 @@
-import { expandBillboardBounds } from "../objects/static-mesh-lod";
+import { expandBillboardBounds, getBillboards } from "../objects/static-mesh-lod";
 import { Box3, Matrix4, Sphere, Vector3 } from "three";
 import ShadowProjector from "../objects/shadow-projector";
+import { BatchSway } from "../assets/decoders/batch-sway";
 
 type Sway_T = { position: any, sway: any, positionVersion: number, swayVersion: number, margin: Vector3, bounds: Box3, bounded: boolean };
 type Instances_T = { matrix: any, count: number, sway: Sway_T, bounds: Box3 };
@@ -24,15 +25,16 @@ export class MeshBounds {
     }
 
     protected getSway(geometry: THREE.BufferGeometry): Sway_T {
-        const position = geometry.attributes.position, sway = geometry.attributes.sway, positionVersion = version(position), swayVersion = version(sway);
+        const position = geometry.attributes.position, sway = geometry.attributes.sway ?? BatchSway.get(geometry), positionVersion = version(position), swayVersion = version(sway);
         let cached = this.cacheSway.get(geometry);
         if (cached && cached.position === position && cached.sway === sway && cached.positionVersion === positionVersion && cached.swayVersion === swayVersion) return cached;
         cached = { position, sway, positionVersion, swayVersion, margin: new Vector3(), bounds: new Box3(), bounded: true };
+        const billboard = getBillboards(geometry);
         let lastAngle = NaN, lastPhase = NaN, tangent = 0, x = 0, y = 0;
         for (let i = 0; i < position.count; i++) {
             tmpVertex.fromBufferAttribute(position, i);
             cached.bounds.expandByPoint(tmpVertex);
-            if (geometry.attributes.lodBillboard) expandBillboardBounds(cached.bounds, geometry.attributes.lodBillboard, i);
+            if (billboard) expandBillboardBounds(cached.bounds, billboard, i);
             if (!sway || sway.getY(i) <= 0) continue;
             const angle = sway.getZ(i), phase = sway.getW(i);
             if (angle === 0) continue;
@@ -65,7 +67,7 @@ export class MeshBounds {
             if ((object as THREE.InstancedMesh).isInstancedMesh) instanced.push(object as THREE.InstancedMesh);
         });
         for (const geometry of geometries) {
-            const position = geometry.attributes.position, sway = geometry.attributes.sway, positionVersion = version(position), swayVersion = version(sway);
+            const position = geometry.attributes.position, sway = geometry.attributes.sway ?? BatchSway.get(geometry), positionVersion = version(position), swayVersion = version(sway);
             const existing = this.cacheSway.get(geometry);
             if (existing &&
                 existing.position === position &&
@@ -74,12 +76,13 @@ export class MeshBounds {
                 existing.swayVersion === swayVersion && (
                 geometry.boundingSphere || geometry.morphAttributes.position?.length)) continue;
             const cached: Sway_T = { position, sway, positionVersion, swayVersion, margin: new Vector3(), bounds: new Box3(), bounded: true };
+            const billboard = getBillboards(geometry);
             let lastAngle = NaN, lastPhase = NaN, tangent = 0, x = 0, y = 0;
             for (let start = 0; start < position.count; start += 8192) {
                 for (let i = start, end = Math.min(start + 8192, position.count); i < end; i++) {
                     tmpVertex.fromBufferAttribute(position, i);
                     cached.bounds.expandByPoint(tmpVertex);
-                    if (geometry.attributes.lodBillboard) expandBillboardBounds(cached.bounds, geometry.attributes.lodBillboard, i);
+                    if (billboard) expandBillboardBounds(cached.bounds, billboard, i);
                     if (!sway || sway.getY(i) <= 0) continue;
                     const angle = sway.getZ(i), phase = sway.getW(i);
                     if (angle === 0) continue;

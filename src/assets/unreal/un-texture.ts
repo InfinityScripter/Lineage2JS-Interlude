@@ -15,6 +15,7 @@ export type IAnimatedSpriteDecodeInfo = IBaseMaterialDecodeInfo & { materialType
 export type IDataTextureDecodeInfo = ITextureDecodeInfo & { format?: DataTextureFormats_T };
 export type TextureClampMode_T = "wrap" | "clamp";
 export type ITextureDecodeInfo = IBaseMaterialDecodeInfo & {
+    preparedMips?: import("../decode-worker/prepared-entry").TextureDetail_T,
     materialType: "texture",
     textureType: DecodableTexture_T,
     buffer: ArrayBuffer,
@@ -40,6 +41,16 @@ export enum ETexClampMode {
     TC_Wrap = 0x00,
     TC_Clamp = 0x01,
 };
+
+// Licensee 30+ keeps the compiled shader of the material in front of the mipmaps, the renderer builds its own.
+function skipShaderInfo(pkg: APackage, verLicense: number): void {
+    pkg.seek(verLicense >= 33 && verLicense < 36 ? 7 : 6); // pass and stage counts
+    pkg.seek(3 * 4); // blend modes, fog color
+    pkg.seek(8 * (verLicense < 36 ? 128 : 127)); // texture matrices
+    pkg.seek(2 * 4 + 3 * 4); // fade colors, period, phase, type
+    for (let i = 0; i < 17; i++) pkg.read("char"); // 16 texture names, shader code
+    if (verLicense >= 31) pkg.seek(4);
+}
 
 export abstract class UTexture extends UMaterial {
     declare public readonly palette: UPlatte;
@@ -169,6 +180,8 @@ export abstract class UTexture extends UMaterial {
                 debugger;
         }
 
+        if (verArchive >= 123 && verLicense >= 30) skipShaderInfo(pkg, verLicense);
+
         if (verArchive < 84) {
             debugger;
             throw new Error("Don't know what to do");
@@ -178,6 +191,7 @@ export abstract class UTexture extends UMaterial {
             debugger;
 
         this.mipmaps.load(pkg);
+        this.loadTail(pkg);
         this.readHead = pkg.tell();
 
         console.assert(this.readTail === this.readHead);
@@ -186,6 +200,8 @@ export abstract class UTexture extends UMaterial {
 
         return this;
     }
+
+    protected loadTail(_pkg: APackage): void { }
 
     protected getTexturePixelFormat(): ETexturePixelFormat {
         switch (this.format.valueOf()) {

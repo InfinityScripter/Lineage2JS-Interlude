@@ -44,6 +44,7 @@ export class NCSkillWnd {
             this.clearSelection();
             this.element.querySelectorAll(".ndom-tooltip").forEach(element => element.remove());
         });
+        layer.place(this.search.button, 182, 5, 65, 28);
 
         [SysString_T.Active, SysString_T.Passive].forEach((id, index) => {
             const label = layer.getManager().getSysString(id);
@@ -53,7 +54,7 @@ export class NCSkillWnd {
                 this.paintSkills();
                 this.list.focus();
             };
-            const tab = layer.tab(this.element, 12 + index * 94, 8, 94, 23, TEX_TAB, TEX_TAB_SELECTED, label, null, select);
+            const tab = layer.tab(this.element, 12 + index * 82, 8, 82, 23, TEX_TAB, TEX_TAB_SELECTED, label, null, select, 94);
 
             this.skillTabs.push(tab);
         });

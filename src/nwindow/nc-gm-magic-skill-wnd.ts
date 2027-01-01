@@ -53,6 +53,7 @@ class NCGMSkillWnd extends NCSkillWnd {
     public getGrid() { return this.list; }
     public clear() {
         this.cancelDrag();
+        this.search.close(false);
         this.pendingSkills = this.skills = [];
         this.scrollPositions = [0, 0];
         this.selectedIndices = [-1, -1];

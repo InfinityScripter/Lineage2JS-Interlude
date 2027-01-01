@@ -60,7 +60,16 @@ function vec4(v: any) { return Array.isArray(v) ? new Vector4().fromArray(v) : v
 
 function vec3(v: any) { return Array.isArray(v) ? new Vector3().fromArray(v) : v; }
 
-class Particle_T {
+class ParticleLocalState {
+    public readonly revolutionsPerSecond = new Vector3();
+    public readonly revolutionsMultiplier = new Vector3();
+    public readonly oldMeshLocation = new Vector3();
+    public mass: number = 0;
+    public hitCount: number = 0;
+    public boneIndex: number = 0;
+}
+
+class Particle_T extends ParticleLocalState {
     public readonly position = new Vector3();
     public readonly oldLocation = new Vector3();
     public readonly velocity = new Vector3();
@@ -69,21 +78,15 @@ class Particle_T {
     public readonly spinsPerSecond = new Vector3();
     public readonly startSpin = new Vector3();
     public readonly revolutionCenter = new Vector3();
-    public readonly revolutionsPerSecond = new Vector3();
-    public readonly revolutionsMultiplier = new Vector3();
     public readonly scale = new Vector3();
     public readonly startLocation = new Vector3();
     public readonly colorMultiplier = new Vector3();
     public readonly velocityMultiplier = new Vector3();
-    public readonly oldMeshLocation = new Vector3();
     public readonly color = new Vector4();
     public time: number = 0;
     public maxLifetime: number = 0;
-    public mass: number = 0;
-    public hitCount: number = 0;
     public flags: number = 0;
     public subdivision: number = 0;
-    public boneIndex: number = 0;
 }
 
 export enum EParticleFlags_T {
@@ -128,6 +131,7 @@ export abstract class BaseEmitter extends Object3D {
     protected changesOverLifetimeSettings: ChangesOverTime_T;
 
     protected particlePool: Array<Particle>;
+    protected deferParticleMeshes: boolean = false;
     protected tmpVec = new Vector3();
 
     protected currentTime: number;
@@ -204,7 +208,20 @@ export abstract class BaseEmitter extends Object3D {
 
     protected coordinateSystem: CoordinateSystem_T;
     protected isIndependentSprayAccel: boolean;
-    protected particles: Particle_T[];
+    protected particleCapacity: number;
+    protected particleData: Particle_T[];
+    // A child burst can spawn before its first update. Only that path and the JS simulation need plain vectors.
+    protected get particles(): Particle_T[] {
+        // Beam and ribbon emitters can request a slot before their first spawn.
+        return this.reserveParticles(this.particleCapacity);
+    }
+
+    protected reserveParticles(count: number): Particle_T[] {
+        const particles = this.particleData ??= [];
+        for (let i = particles.length; i < count; i++)
+            particles[i] = this.spriteParticles ? bindSpriteParticle(new ParticleLocalState(), this.spriteParticles, i) : new Particle_T();
+        return particles;
+    }
     public spriteParticles: SpriteParticles | null;
     protected isRespawningDeadParticles: boolean;
     protected forcedLifeTime: boolean = false;
@@ -387,7 +404,7 @@ export abstract class BaseEmitter extends Object3D {
         this.initialDelay = Math.fround(randRange(this.initialDelayRange.min, this.initialDelayRange.max));
         this.timeTillReset = Math.fround(randRange(this.autoResetTimeRange.min, this.autoResetTimeRange.max));
         if (this.parent) this.oldOwnerLocation.copy(this.parent.position);
-        for (const particle of this.particles) particle.flags = 0;
+        if (this.particleData) for (const particle of this.particleData) particle.flags = 0;
         for (const particle of this.particlePool) particle.visible = false;
         if (this.instancedMesh) this.instancedMesh.clearInstances();
     }
@@ -419,8 +436,11 @@ export abstract class BaseEmitter extends Object3D {
         this.maxParticles = count;
         if (this.currentTime !== undefined) return;
 
-        this.maxActiveParticles = count;
-        if (count <= this.particles.length) return;
+        // The script property is signed, but a negative count cannot reserve or emit particles.
+        this.maxActiveParticles = Math.max(0, count);
+        const previousCapacity = this.particleCapacity;
+        if (count <= previousCapacity) return;
+        this.particleCapacity = count;
 
         if (this.instancedMesh) {
             const previous = this.instancedMesh;
@@ -431,10 +451,11 @@ export abstract class BaseEmitter extends Object3D {
             this.particleSpace.add(this.instancedMesh);
         }
 
-        for (let i = this.particles.length; i < count; i++) {
-            this.particles[i] = new Particle_T();
-            if (this.instancedMesh) continue;
+        if (!this.instancedMesh) this.reserveParticleMeshes(this.deferParticleMeshes ? 1 : count);
+    }
 
+    protected reserveParticleMeshes(count: number): void {
+        for (let i = this.particlePool.length; i < count; i++) {
             const particle = this.particlePool[i] = Particle.init(this, this.initParticleMesh());
 
             particle.name = this.name + "_" + i;
@@ -506,13 +527,14 @@ export abstract class BaseEmitter extends Object3D {
     public sampleLight(position: Vector3, color: Color): number {
         position.set(0, 0, 0);
         color.setRGB(0, 0, 0);
-        if (!this.visible || this.drawStyle === "modulate" || this.drawStyle === "darken" || (!this.material && !this.isMeshEmitter)) return 0;
+        if (!this.particleData || !this.visible || this.drawStyle === "modulate" || this.drawStyle === "darken" || (!this.material && !this.isMeshEmitter)) return 0;
 
         let weight = 0, count = 0, extent = 0;
-        const stride = Math.max(1, Math.ceil(this.particles.length / 32));
+        // Preserve the light samples from the old double-capacity pool (only its first half was live).
+        const stride = Math.max(1, Math.ceil(this.particleCapacity / (this.forcedMaxParticles ? 32 : 16)));
 
-        for (let i = 0; i < this.particles.length; i += stride) {
-            const particle = this.particles[i];
+        for (let i = 0; i < this.particleData.length; i += stride) {
+            const particle = this.particleData[i];
 
             if (!(particle.flags & EParticleFlags_T.PTF_Active)) continue;
 
@@ -693,12 +715,10 @@ export abstract class BaseEmitter extends Object3D {
 
         this.maxParticles = this.maxParticles ?? this.generalSettings.maxParticles;
 
-        const poolSize = this.forcedMaxParticles ? this.maxParticles : this.maxParticles * 2;
-
-        this.particles = new Array(poolSize).fill(1).map(() => new Particle_T())
-        this.realMeshNormal = new Vector3().copy(this.meshNormal).normalize();
-
+        // All spawn paths wrap at maxActiveParticles. Forced lifetime changes grow both pools before the first tick.
         this.maxActiveParticles = this.maxParticles;
+        this.particleCapacity = this.maxActiveParticles;
+        this.realMeshNormal = new Vector3().copy(this.meshNormal).normalize();
 
         // debugger;
     }
@@ -712,7 +732,7 @@ export abstract class BaseEmitter extends Object3D {
             this.add(this.particleSpace);
         }
 
-        const poolSize = this.forcedMaxParticles ? this.maxParticles : this.maxParticles * 2;
+        const poolSize = this.particleCapacity;
 
         this.particlePool = [];
 
@@ -723,14 +743,8 @@ export abstract class BaseEmitter extends Object3D {
         if (this.instancedMesh) {
             this.particleSpace.add(this.instancedMesh); // instances are written straight from this.particles, the pool stays empty
         } else {
-            for (let i = 0; i < poolSize; i++) {
-                const particle = this.particlePool[i] = Particle.init(this, this.initParticleMesh());
-
-                particle.name = this.name + "_" + i;
-                if (particle.children[0]) particle.children[0].name = this.name + "_" + i + "_vis";
-
-                this.particleSpace.add(particle);
-            }
+            // Resource retention and shader warmup need one representative even before the first burst.
+            this.reserveParticleMeshes(this.deferParticleMeshes ? Math.min(1, poolSize) : poolSize);
         }
 
         if (this.drawScale > 0) {
@@ -803,7 +817,7 @@ export abstract class BaseEmitter extends Object3D {
     }
 
     protected spawnParticle(index: number, spawnTime: number, flags: number = 0, spawnFlags: number = 0, localLocationOffset = ZERO_VECTOR3) {
-        // debugger;
+        const particle = this.reserveParticles(index + 1)[index];
         const owner = this.parent || this;
 
         if (!this.maxParticles || this.killPending || (this.lifetimeRange.max <= 0))
@@ -815,11 +829,10 @@ export abstract class BaseEmitter extends Object3D {
         if (spawnSound && !(owner as any).scriptProperties.get("FirstSpawnParticle")) {
             (owner as any).scriptProperties.set("FirstSpawnParticle", true);
             owner.getWorldPosition(tmpSoundWorldPos);
-            this.pendingSounds.push({ soundName: spawnSound.soundName, dataUri: spawnSound.dataUri, position: [tmpSoundWorldPos.x, tmpSoundWorldPos.y, tmpSoundWorldPos.z], volume: spawnSound.volume / 255, pitch: 1, refDistance: spawnSound.radius, maxDistance: spawnSound.radius * 100 });
+            const index = Math.floor(Math.random() * spawnSound.soundNames.length);
+
+            this.pendingSounds.push({ soundName: spawnSound.soundNames[index], dataUri: spawnSound.dataUris[index], position: [tmpSoundWorldPos.x, tmpSoundWorldPos.y, tmpSoundWorldPos.z], volume: spawnSound.volume / 255, pitch: randRange(spawnSound.pitchMin, spawnSound.pitchMax), refDistance: spawnSound.radius, maxDistance: spawnSound.radius * 100 });
         }
-
-
-        const particle = this.particles[index];
 
         particle.position.copy(this.initialSettings.offset);
         randVector(particle.velocity, this.initialSettings.velocity.min, this.initialSettings.velocity.max);
@@ -1260,9 +1273,9 @@ export abstract class BaseEmitter extends Object3D {
         this.spawningChild = true;
         try {
             const index = this.particleIndex;
-            const active = this.particles[index].flags & EParticleFlags_T.PTF_Active;
+            const active = this.particleData?.[index]?.flags & EParticleFlags_T.PTF_Active;
             this.spawnParticle(index, time, 0, EParticleSpawnFlags_T.PSF_NoGlobalOffset | EParticleSpawnFlags_T.PSF_NoOwnerLocation, position);
-            const particle = this.particles[index];
+            const particle = this.particleData[index];
             if (linked) {
                 particle.time = linked.time;
                 particle.maxLifetime = linked.maxLifetime;
@@ -1308,7 +1321,7 @@ export abstract class BaseEmitter extends Object3D {
             // Laurent -- location interpolation
             if (shouldInterpolate && this.coordinateSystem === "independent") {
                 percent = 1 - (i + 1) / spawnCount;
-                this.particles[this.particleIndex].position.add(tmpPhysicsVector.copy(this.oldOwnerLocation).sub(owner.position).multiplyScalar(percent));
+                this.particleData[this.particleIndex].position.add(tmpPhysicsVector.copy(this.oldOwnerLocation).sub(owner.position).multiplyScalar(percent));
             }
 
             this.activeParticles = Math.max(this.activeParticles, this.particleIndex + 1);
@@ -1327,12 +1340,14 @@ export abstract class BaseEmitter extends Object3D {
             || (this.isFadingIn && !this.fadeInFactor) || (this.isFadingOut && !this.fadeOutFactor))
             return;
 
-        const spriteParticles = this.spriteParticles = SpriteParticles.create(this.particles.length,
+        const spriteParticles = this.spriteParticles = SpriteParticles.create(this.particleCapacity,
             this.isUsingSizeScale && !this.isScaleSizeRegular ? this.sizeScale : [],
             this.isUsingColorScale ? this.colorScale : []);
         if (!spriteParticles) return;
 
-        this.particles.forEach((particle, index) => bindSpriteParticle(particle, spriteParticles, index));
+        // A child can be spawned before the WASM buffer exists. Bind those same objects in place.
+        if (this.particleData)
+            for (let i = 0; i < this.particleData.length; i++) bindSpriteParticle(this.particleData[i], spriteParticles, i);
 
         const geometry = this.instancedMesh.geometry;
         const dispose = () => {
@@ -1344,7 +1359,7 @@ export abstract class BaseEmitter extends Object3D {
     }
 
     protected respawnParticle(index: number) {
-        const particle = this.particles[index];
+        const particle = this.particleData[index];
         let time = particle.time - particle.maxLifetime + randRange(this.initialTimeRange.min, this.initialTimeRange.max);
         time = particle.maxLifetime > 0 ? time % particle.maxLifetime : 0;
         this.spawnParticle(index, time);
@@ -1387,7 +1402,7 @@ export abstract class BaseEmitter extends Object3D {
                     tmpSprayVelocityTransform.setFromMatrix4(tmpSprayTransform);
 
                     for (let i = 0; i < this.activeParticles; i++) {
-                        const particle = this.particles[i];
+                        const particle = this.particleData[i];
 
                         if (!(particle.flags & EParticleFlags_T.PTF_Active)) continue;
 
@@ -1435,7 +1450,6 @@ export abstract class BaseEmitter extends Object3D {
 
         let rate;
         // UE2 logic: Use initial/automatic rate while filling up to the TARGET count, then switch to PPS.
-        // maxParticles is the target count, maxActiveParticles may be larger (soft limit buffer)
         if (this.activeParticles < this.maxParticles) {
             if (this.isAutomaticInitialSpawning) {
                 rate = this.maxParticles / ((this.lifetimeRange.min + this.lifetimeRange.max) / 2);
@@ -1473,7 +1487,7 @@ export abstract class BaseEmitter extends Object3D {
             const expired = spriteParticles.expired;
             for (let i = 0, count = spriteParticles.expiredCount; i < count; i++) this.respawnParticle(expired[i]);
         } else for (let index = 0; index < Math.min(this.maxActiveParticles, this.activeParticles); index++) {
-            let particle = this.particles[index];
+            let particle = this.particleData[index];
 
             if (!(particle.flags & EParticleFlags_T.PTF_Active)) {
                 deadParticles++;
@@ -1559,7 +1573,7 @@ export abstract class BaseEmitter extends Object3D {
             boundsMin.fromArray(config, 17);
             boundsMax.fromArray(config, 20);
         } else for (let index = 0; index < Math.min(this.maxActiveParticles, this.activeParticles); index++) {
-            let particle = this.particles[index];
+            let particle = this.particleData[index];
 
             if (!(particle.flags & EParticleFlags_T.PTF_Active))
                 continue;
@@ -2042,10 +2056,11 @@ export abstract class BaseEmitter extends Object3D {
             return;
         }
 
+        if (this.deferParticleMeshes) this.reserveParticleMeshes(this.activeParticles);
         this.particlePool.forEach((p, i) => {
-            const settings = this.particles[i];
+            const settings = this.particleData?.[i];
 
-            p.visible = (settings.flags & EParticleFlags_T.PTF_Active) !== 0;
+            p.visible = (settings?.flags & EParticleFlags_T.PTF_Active) !== 0;
             p.matrixAutoUpdate = p.visible; // hidden pool entries skip matrix composition
 
             // Inactive particles must also skip three's child traversal.
@@ -2125,10 +2140,10 @@ export abstract class BaseEmitter extends Object3D {
 
         const wroteInstances = this.spriteParticles && (this.instancedMesh as InstancedSpriteMesh).writeParticles(this.spriteParticles, isSpinning, this.texSubdivU, this.texSubdivV, this.subdivStart, this.subdivEnd);
 
-        if (!wroteInstances) for (let i = 0; i < this.particles.length; i++) {
-            const settings = this.particles[i];
+        if (!wroteInstances) for (let i = 0; i < this.particleCapacity; i++) {
+            const settings = this.particleData?.[i];
 
-            if ((settings.flags & EParticleFlags_T.PTF_Active) === 0) {
+            if ((settings?.flags & EParticleFlags_T.PTF_Active) === 0) {
                 this.instancedMesh.setInactive(i);
                 continue;
             }
@@ -2505,7 +2520,7 @@ type Fade_T = { time: number; color: THREE.Vector4; };
 type FadeSettings_T = { fadeIn: Fade_T; fadeOut: Fade_T; };
 type Range3_T = { min: THREE.Vector3, max: THREE.Vector3 };
 type ChangesOverTime_T = { scale?: { times: number[], values: number[] }; };
-type PendingEmitterSound_T = { soundName: string, dataUri?: string, position: [number, number, number], volume: number, pitch: number, refDistance: number, maxDistance: number };
+type PendingEmitterSound_T = { soundName: string, dataUri?: IParticleSoundDecodeInfo["dataUri"], position: [number, number, number], volume: number, pitch: number, refDistance: number, maxDistance: number };
 
 function __break__(): boolean {
     debugger;

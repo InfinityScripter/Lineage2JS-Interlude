@@ -1,4 +1,6 @@
-import waitForAreaLoad from "./world-loading";
+import waitForAreaLoad, { ENTRY_FOG_PRESET } from "./world-loading";
+import { warmParts } from "../assets/warm-parts";
+import { isWebKit } from "../browser";
 import PawnHeroComponent from "../objects/components/pawn-hero-component";
 import { setLoadingProgress, loadingTexts } from "../loading-progress";
 import type NetworkManager from "./network-manager";
@@ -22,6 +24,7 @@ import type PawnRenderableComponent from "../rendering/components/pawn-renderabl
 import type { CollisionQuery_T } from "../physics/collision-world";
 import type PawnMovementComponent from "../physics/components/pawn-movement-component";
 import { enableCloaks } from "../build-settings";
+import { isTouchMode } from "../touch/touch-mode";
 
 const MIN_ACTOR_DELTA = Math.fround(0.0005);
 const MAX_ACTOR_DELTA = Math.fround(0.4);
@@ -43,9 +46,11 @@ export type NetObject_T = {
     clanCrestId: number;
     allyId: number;
     allyCrestId: number;
+    relation: number;
     kind: NetObjectKind_T;
     actor: BaseActor;
     actorReady: Promise<BaseActor>;
+    npcSpawnFailed?: boolean;
     resolveActor: (actor: BaseActor) => void;
     isRemoved: boolean;
     position: Vector3;
@@ -75,6 +80,7 @@ export type NetObject_T = {
     environment: number;
     isInCombat: boolean;
     waitType: GamePackets.WaitType_T;
+    postureBusyUntil?: number;
     privateStoreType: GamePackets.PrivateStoreType_T;
     matchedStoreType: GamePackets.PrivateStoreType_T;
     chatMessage: string;
@@ -102,6 +108,8 @@ const CHAT_BALLOON_TIME = 6000; // NCConsole 0x1005f070: 1 s timer, the balloon 
 const NETWORK_BOW_RANGE = 2000;
 
 const NPC_SPAWN_CONCURRENCY = 8;
+const TOUCH_SPAWN_CONCURRENCY = 1; // Keep one character's temporary meshes and textures in flight on the single touch worker.
+const CHARACTERS_WAIT_MS = 3000; // the rest of a crowded town appears when the player already walks
 
 const tmpNpcSpawnPosition = new Vector3();
 const tmpNpcSpawnQuery: CollisionQuery_T = { location: new Vector3(), delta: new Vector3(), extent: new Vector3(), sourceIsPlayer: false, traceWorld: true, ignorePawns: true };
@@ -114,7 +122,6 @@ export class NetworkActors {
     public readonly staticObjects = new Map<number, number>();
     public readonly appearances = new Map<number, GamePackets.Appearance_T>();
     public readonly pickups = new Map<number, GroundPickup>();
-    public readonly npcNames = new Map<number, string>();
     public readonly appearanceLoads = new WeakMap<BaseActor, Promise<void>>();
     protected readonly bodyKeys = new WeakMap<BaseActor, string>();
     protected readonly appearanceRequests = new WeakMap<BaseActor, number>();
@@ -124,7 +131,7 @@ export class NetworkActors {
     public deletedPetId = 0;
     public petInfo: GamePackets.PetStatus_T = { objectId: -1, npcId: -GamePackets.NPC_ID_OFFSET, name: "", x: 0, y: 0, z: 0, statusType: GamePackets.PetStatusType_T.None, curFood: 0, maxFood: 0, curHp: 0, maxHp: 0, curMp: 0, maxMp: 0, field42: 0, level: 0, exp: 0, minExp: 0, nextExp: 0, weight: 0, maxWeight: 0, pAtk: 0, pDef: 0, mAtk: 0, mDef: 0, accuracy: 0, evasion: 0, critical: 0, speed: 0, attackSpeed: 0, castSpeed: 0, field60: 0, isMountable: false, soulshotsUsed: 0, spiritshotsUsed: 0 };
     public npcSpawnCount = 0;
-    public readonly npcSpawnWaiters: (() => void)[] = [];
+    public readonly npcSpawnWaiters: { object: NetObject_T, resolve: (admitted: boolean) => void }[] = [];
     public petRemainTime: PetRemainTime_T = null;
     public userId = 0;
     public userInfo: GamePackets.UserInfo_T = null;
@@ -158,10 +165,6 @@ export class NetworkActors {
         if (!realId) return null;
 
         return this.network.ui.getStrings().staticObjectNames[realId] ?? "";
-    }
-
-    public async loadNpcNames() {
-        for (const npc of await this.network.getParent().getComponent("render").listNpcs()) this.npcNames.set(npc.id, npc.name);
     }
 
     public getActionTarget(objectId: number): AttackTarget_T {
@@ -207,7 +210,7 @@ export class NetworkActors {
     public getAppearanceKey(appearance: GamePackets.Appearance_T) {
         const paperdoll = appearance.paperdoll;
 
-        return [appearance.race, appearance.sex, appearance.classId, appearance.face, appearance.hairStyle, appearance.hairColor, appearance.enchantLevel, paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_UNDER], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_CHEST], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_LEGS], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_GLOVES], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_FEET], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_RHAND], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_LHAND], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_LRHAND], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_HEAD], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_HAIR], enableCloaks ? paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_BACK] : 0].join(":");
+        return [appearance.race, appearance.sex, appearance.classId, appearance.face, appearance.hairStyle, appearance.hairColor, appearance.enchantLevel, appearance.augmentationId, paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_UNDER], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_CHEST], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_LEGS], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_GLOVES], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_FEET], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_RHAND], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_LHAND], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_LRHAND], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_HEAD], paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_HAIR], enableCloaks ? paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_BACK] : 0].join(":");
     }
 
     public loadAppearance(appearance: GamePackets.Appearance_T, actor: BaseActor, deferSoundsAndEffects = false): Promise<void> {
@@ -218,14 +221,13 @@ export class NetworkActors {
         return load;
     }
 
-    public async loadUserAppearance(appearance: GamePackets.Appearance_T, actor: BaseActor): Promise<void> {
-        const load = this.loadAppearance(appearance, actor);
-
-        this.userAppearanceLoad = load;
-        try { await load; }
-        finally {
+    public loadUserAppearance(appearance: GamePackets.Appearance_T, actor: BaseActor): Promise<void> {
+        // The first UserInfo can replace lobby gear. finishLoading must await this same promise.
+        const load = this.loadAppearance(appearance, actor).finally(() => {
             if (this.userAppearanceLoad === load) this.userAppearanceLoad = null;
-        }
+        });
+        this.userAppearanceLoad = load;
+        return load;
     }
 
     protected async applyAppearance(appearance: GamePackets.Appearance_T, actor: BaseActor, deferSoundsAndEffects: boolean) {
@@ -239,6 +241,7 @@ export class NetworkActors {
 
         if (!isEquipmentOnly) this.bodyKeys.delete(actor);
         const meshType = this.getMeshType(appearance);
+        if (deferSoundsAndEffects && !isWebKit) void warmParts("characters", PawnMeshType_T[meshType]);
         const group = await asset.getCharGroup(PawnMeshType_T[meshType]), index = group.index;
 
         if (this.appearanceRequests.get(actor) !== request || actor.isPendingKill()) return;
@@ -247,7 +250,7 @@ export class NetworkActors {
         const hairStyle = group.hairStyles.includes(appearance.hairStyle) ? appearance.hairStyle : group.hairStyles[0];
         const colours = group.hairColours[hairStyle];
 
-        const equipment = { enchantLevel: appearance.enchantLevel, rightHand: paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_RHAND] || paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_LRHAND], leftHand: paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_LHAND], head: paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_HEAD], hair: paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_HAIR], back: enableCloaks ? paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_BACK] : 0 };
+        const equipment = { enchantLevel: appearance.enchantLevel, augmentationId: appearance.augmentationId, rightHand: paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_RHAND] || paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_LRHAND], leftHand: paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_LHAND], head: paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_HEAD], hair: paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_HAIR], back: enableCloaks ? paperdoll[GamePackets.Paperdoll_T.PAPERDOLL_BACK] : 0 };
 
         if (isEquipmentOnly) await asset.loadCharacterEquipment(this.network.getParent().getComponent("render"), actor, index, hairStyle, equipment);
         else {
@@ -315,9 +318,11 @@ export class NetworkActors {
             return;
         }
 
-        const loading = asset.setAlwaysLoaded(render, sectorName);
+        if (isWebKit) void warmParts("characters", PawnMeshType_T[this.getMeshType(entry)]);
+        const loading = asset.setAlwaysLoaded(render, sectorName, null, () => generation === this.teleportGeneration);
         asset.setStreaming(render, true);
         const level = await loading;
+        if (!level) return;
 
         if (generation !== this.teleportGeneration) {
             asset.unloadAlwaysLoaded(render, sectorName, level);
@@ -337,7 +342,7 @@ export class NetworkActors {
         physics.setPawnZone(render.player, false, true);
         physics.setPawnVolumes(render.player);
 
-        await waitForAreaLoad(asset, render, () => generation === this.teleportGeneration);
+        await waitForAreaLoad(asset, render, () => generation === this.teleportGeneration, ENTRY_FOG_PRESET);
 
         if (generation !== this.teleportGeneration) return;
 
@@ -348,7 +353,10 @@ export class NetworkActors {
     protected sendEnterWorld(): void {
         this.userAppearanceLoad = null;
         if (this.network.session.game.isPlayingReplay()) this.network.items.skillListLoad = this.network.items.resolveSkillList = null;
-        else this.network.items.skillListLoad = new Promise(resolve => this.network.items.resolveSkillList = resolve);
+        else {
+            setLoadingProgress(null, loadingTexts.destinationResponse());
+            this.network.items.skillListLoad = new Promise(resolve => this.network.items.resolveSkillList = resolve);
+        }
         this.network.session.game.enterWorld();
         this.network.session.game.requestSkillList();
         this.network.session.game.requestSkillCoolTime();
@@ -379,7 +387,10 @@ export class NetworkActors {
 
         const render = this.network.getParent().getComponent("render"), level = render.getSector(render.player.position);
 
-        if (!level || level === this.worldLevel || level.isRetired || !level.staticMeshGroup || !render.isSectorWarm(level)) return;
+        if (!level || level === this.worldLevel || level.isRetired || !level.hasFinishedLoading || !level.staticMeshGroup) return;
+        // Once the ground is attached we can move the actors and release the old
+        // map under the cover. The normal entry gate still waits for lighting.
+        if (!render.isSectorWarm(level) && !(isTouchMode() && this.network.isWorldLoading())) return;
 
         const previous = this.worldLevel, physics = this.network.getParent().getComponent("physics");
 
@@ -413,6 +424,7 @@ export class NetworkActors {
             clanCrestId: 0,
             allyId: 0,
             allyCrestId: 0,
+            relation: 0,
             kind,
             actor: null,
             actorReady: null,
@@ -474,7 +486,7 @@ export class NetworkActors {
     public onDoorInfo(packet: PacketReader) {
         const objectId = packet.d(), doorId = packet.d();
 
-        if (objectId <= 0 || doorId <= 0 || packet.getRemaining()) throw new Error("Invalid DoorInfo payload.");
+        if (objectId <= 0 || doorId <= 0) throw new Error("Invalid DoorInfo payload.");
 
         this.doors.set(objectId, doorId);
     }
@@ -501,9 +513,11 @@ export class NetworkActors {
         const render = this.network.getParent().getComponent("render");
         const player = this.network.movement.riders.get(info.objectId) || render.player;
         const isFirst = !this.inWorld;
+        const classChanged = this.userInfo && this.userInfo.classId !== info.classId;
         let object = this.objects.get(info.objectId);
 
         info.isRunning = this.network.movement.isRunning;
+        info.heading = object ? object.heading : 0; // Interlude sends the boat id in its place.
 
         if (this.userInfo) {
             const played = new Set<number>();
@@ -547,6 +561,7 @@ export class NetworkActors {
         object.clanCrestId = info.clanCrestId;
         object.allyId = info.allyId;
         object.allyCrestId = info.allyCrestId;
+        object.relation = info.clanRelation;
         if (info.clanId > 0) this.network.community.updatePledgeInfo(info.clanId, info.clanCrestId, info.allyId, info.allyCrestId, info.largeCrestId);
         object.curHp = info.curHp;
         object.maxHp = info.maxHp;
@@ -556,6 +571,7 @@ export class NetworkActors {
         object.pvpFlag = info.pvpFlag;
         object.recommendations = info.recommendations;
         object.nameColor = info.nameColor;
+        object.titleColor = info.titleColor;
         object.isInCombat = info.isInCombat;
         object.speeds = info;
         object.cubics = info.cubics;
@@ -568,8 +584,11 @@ export class NetworkActors {
         if (isFirst || this.teleportInfoPending || this.network.session.game.isPlayingReplay()) object.actor.setRotationYaw(info.heading);
         this.network.combat.setIdleAnimation(object, false);
 
+        if ((isFirst || classChanged) && !this.network.session.game.isPlayingReplay())
+            this.network.items.requestShortCutSupport();
         if (isFirst) {
             this.inWorld = true;
+            this.network.session.enteredWorld();
             player.teleportTo(setVector(object.position, info), true);
         }
 
@@ -593,7 +612,11 @@ export class NetworkActors {
         this.updateHero(object, info.isHero);
         this.network.combat.updateTeam(object, info.team);
 
-        if (isFirst) this.worldLoad = this.finishLoading();
+        if (isFirst) {
+            const session = this.network.session;
+            const load = this.finishLoading();
+            this.worldLoad = session.game.isPlayingReplay() ? load : session.waitForWorld(load);
+        }
         this.teleportInfoPending = false;
     }
 
@@ -614,16 +637,19 @@ export class NetworkActors {
         setLoadingProgress(0.3, loadingTexts.skills());
         await this.network.items.skillListLoad;
 
-        while (this.inWorld && generation === this.teleportGeneration) {
-            const isAreaLoaded = asset.isAreaLoaded(render, render.player.position);
+        const isActive = () => this.inWorld && generation === this.teleportGeneration;
+        let areaLoadedAt = 0;
 
-            if (isAreaLoaded && render.areProgramsReady() && this.npcSpawnCount === 0 && this.npcSpawnWaiters.length === 0) break;
+        while (true) {
+            await waitForAreaLoad(asset, render, isActive, ENTRY_FOG_PRESET);
+            if (!isActive()) return;
 
-            setLoadingProgress(isAreaLoaded ? 0.9 : 0.5, isAreaLoaded ? loadingTexts.nearbyCharacters(this.npcSpawnCount + this.npcSpawnWaiters.length) : loadingTexts.area());
+            areaLoadedAt ||= performance.now();
+            if (render.areProgramsReady() && !this.isWaitingForCharacters(areaLoadedAt)) break;
+
+            setLoadingProgress(0.9, loadingTexts.nearbyCharacters(this.npcSpawnCount + this.npcSpawnWaiters.length));
             await new Promise(resolve => setTimeout(resolve, 100));
         }
-
-        if (!this.inWorld || generation !== this.teleportGeneration) return;
 
         if (!this.network.session.game.isPlayingReplay() && !this.network.movement.isMounted) {
             const player = render.player, movement = player.getComponent<PawnMovementComponent>("pawnMovement");
@@ -633,6 +659,10 @@ export class NetworkActors {
         render.setZoneMusicEnabled(true);
         this.network.items.requestManorList(); // NConsole 0x1006fa20 -> 0x1006db90 on the switch into the game console
         if (!this.network.session.replayLoading) this.network.ui.showWorld();
+    }
+
+    public isWaitingForCharacters(since: number): boolean {
+        return (this.npcSpawnCount > 0 || this.npcSpawnWaiters.length > 0) && performance.now() - since < CHARACTERS_WAIT_MS;
     }
 
     public onCharInfo(packet: PacketReader) {
@@ -661,6 +691,8 @@ export class NetworkActors {
             object.name = info.name;
             object.title = info.title;
             object.recommendations = info.recommendations;
+            object.nameColor = info.nameColor;
+            object.titleColor = info.titleColor;
             object.speeds = info;
             object.isRunning = info.isRunning;
             object.isInCombat = info.isInCombat;
@@ -705,7 +737,7 @@ export class NetworkActors {
         }
 
         object = this.createObject(info.objectId, "player", info);
-        Object.assign(object, { clanId: info.clanId, clanCrestId: info.clanCrestId, allyId: info.allyId, allyCrestId: info.allyCrestId });
+        Object.assign(object, { titleColor: info.titleColor, clanId: info.clanId, clanCrestId: info.clanCrestId, allyId: info.allyId, allyCrestId: info.allyCrestId });
         object.appearanceKey = this.getAppearanceKey(info);
         this.network.community.applyPartyMember(object);
         this.network.movement.setRide({ objectId: info.objectId, isMounted: info.mountType !== GamePackets.MountType_T.NONE, mountType: info.mountType, npcId: info.mountNpcId });
@@ -723,15 +755,57 @@ export class NetworkActors {
         return object;
     }
 
-    protected async spawnPlayer(object: NetObject_T, info: GamePackets.CreatureInfo_T & GamePackets.Appearance_T) {
-        const render = this.network.getParent().getComponent("render");
-        const actor = new BaseActor(render);
+    protected takeSpawnPlace(object: NetObject_T): Promise<boolean> {
+        const limit = isTouchMode() ? TOUCH_SPAWN_CONCURRENCY : NPC_SPAWN_CONCURRENCY;
 
-        actor.name = info.name;
-        actor.position.copy(object.position);
+        if (this.npcSpawnCount >= limit) return new Promise(resolve => this.npcSpawnWaiters.push({ object, resolve }));
+        this.npcSpawnCount++;
+        return Promise.resolve(true);
+    }
+
+    protected leaveSpawnPlace() {
+        const queue = this.npcSpawnWaiters;
+        if (!queue.length) {
+            this.npcSpawnCount--;
+            return;
+        }
+
+        let index = 0;
+        const origin = queue.length > 1 && isTouchMode() && this.network.getParent().getComponent("render").player?.position;
+        if (origin) {
+            let nearest = Infinity;
+            for (let i = 0; i < queue.length; i++) {
+                const distance = queue[i].object.position.distanceToSquared(origin);
+                if (distance < nearest) {
+                    nearest = distance;
+                    index = i;
+                }
+            }
+        }
+        // Transfer the occupied slot directly. Even if removed before resuming, its new owner releases it in finally.
+        queue.splice(index, 1)[0].resolve(true);
+    }
+
+    public markObjectRemoved(object: NetObject_T) {
+        object.isRemoved = true;
+        const index = this.npcSpawnWaiters.findIndex(waiter => waiter.object === object);
+        if (index >= 0) this.npcSpawnWaiters.splice(index, 1)[0].resolve(false);
+        object.resolveActor(null);
+    }
+
+    protected async spawnPlayer(object: NetObject_T, info: GamePackets.CreatureInfo_T & GamePackets.Appearance_T) {
+        const isQueued = isTouchMode();
+
+        if (isQueued && !await this.takeSpawnPlace(object)) return;
+        const render = this.network.getParent().getComponent("render");
+        let actor: BaseActor;
 
         try {
-            let appearance: GamePackets.Appearance_T = info;
+            if (object.isRemoved) return;
+            actor = new BaseActor(render);
+            actor.name = info.name;
+            actor.position.copy(object.position);
+            let appearance = this.appearances.get(object.objectId) ?? info;
 
             do {
                 object.appearanceKey = this.getAppearanceKey(appearance);
@@ -739,10 +813,12 @@ export class NetworkActors {
                 appearance = this.appearances.get(object.objectId);
             } while (!object.isRemoved && this.getAppearanceKey(appearance) !== object.appearanceKey);
         } catch (e) {
-            actor.release();
+            actor?.release();
             object.resolveActor(null);
             console.error(`[network] player '${info.name}' failed to load:`, e);
             return;
+        } finally {
+            if (isQueued) this.leaveSpawnPlace();
         }
 
         if (object.isRemoved) {
@@ -765,7 +841,7 @@ export class NetworkActors {
         const environment = packet.c() << 24 >> 24, team = packet.c() << 24 >> 24;
         info.originalCollisionRadius = packet.f();
         info.originalCollisionHeight = packet.f();
-        packet.d();
+        packet.skip(4 + 4); // weapon enchant, flying
         const object = this.setNpc(info);
         object.environment = environment;
         if (object.actor) object.actor.setUnrealScriptProperty("Environment", environment);
@@ -816,7 +892,7 @@ export class NetworkActors {
     public onPetStatusShow(packet: PacketReader) {
         const summonType = packet.d() as GamePackets.PetStatusType_T;
 
-        if (summonType < 0 || packet.getRemaining()) throw new Error("Invalid PetStatusShow payload.");
+        if (summonType < 0) throw new Error("Invalid PetStatusShow payload.");
         this.petStatusType = summonType;
         this.network.ui.setPetInfo(this.petInfo);
         this.network.ui.showPet(summonType);
@@ -835,7 +911,6 @@ export class NetworkActors {
     public onSetSummonRemainTime(packet: PacketReader) {
         const maxTime = packet.d(), remainingTime = packet.d();
 
-        if (packet.getRemaining()) throw new Error("Invalid SetSummonRemainTime payload.");
 
         this.petRemainTime = { maxTime, remainingTime };
         this.network.ui.setSummonRemainTime(maxTime, remainingTime);
@@ -848,7 +923,7 @@ export class NetworkActors {
 
         const curFood = packet.d(), maxFood = packet.d();
         const curHp = packet.d(), maxHp = packet.d(), curMp = packet.d(), maxMp = packet.d();
-        const level = packet.d(), exp = packet.d(), minExp = packet.d(), nextExp = packet.d();
+        const level = packet.d(), exp = packet.q(), minExp = packet.q(), nextExp = packet.q();
 
         Object.assign(this.petInfo, { statusType, objectId, x, y, z, curFood, maxFood, curHp, maxHp, curMp, maxMp, level, exp, minExp, nextExp }); // Engine 0x103fecfb..0x103feda6.
         this.network.ui.setPetInfo(this.petInfo);
@@ -902,6 +977,11 @@ export class NetworkActors {
                     this.network.combat.setIdleAnimation(object);
                     if (wasDead) object.actor.revive();
                 }
+            } else if (object.npcSpawnFailed && !object.isRemoved && !this.missingSector) {
+                // A failed attempt resolved the old waiters with null. Only the next update retries.
+                object.npcSpawnFailed = false;
+                object.actorReady = new Promise(resolve => object.resolveActor = resolve);
+                void this.spawnNpc(object, info.npcId, info);
             }
             if (object.objectId === this.network.getTargetId()) this.network.combat.updateTarget();
 
@@ -926,15 +1006,12 @@ export class NetworkActors {
         let actor: BaseActor;
         let npc: INpcDefinition;
 
-        while (this.npcSpawnCount >= NPC_SPAWN_CONCURRENCY) await new Promise<void>(resolve => this.npcSpawnWaiters.push(resolve));
-        if (object.isRemoved) {
-            this.npcSpawnWaiters.shift()?.();
-            return;
-        }
-        this.npcSpawnCount++;
+        if (!await this.takeSpawnPlace(object)) return;
 
         try {
+            if (object.isRemoved) return;
             npc = await this.network.getParent().getComponent("asset").resolveNpc(npcId);
+            if (object.isRemoved) return;
             actor = await render.spawnNpc(
                 npcId,
                 object.position.clone(),
@@ -945,15 +1022,13 @@ export class NetworkActors {
                 false
             );
         } catch (e) {
+            object.npcSpawnFailed = true;
             object.resolveActor(null);
-            this.npcSpawnCount--;
-            this.npcSpawnWaiters.shift()?.();
-            debugger;
-            throw new Error(`[network] npc ${npcId} (object ${object.objectId}) failed to spawn: ${(e as Error).message}`);
+            console.warn(`[network] npc ${npcId} (object ${object.objectId}) failed to spawn`, e);
+            return;
+        } finally {
+            this.leaveSpawnPlace();
         }
-
-        this.npcSpawnCount--;
-        this.npcSpawnWaiters.shift()?.();
 
         const speeds = object.speeds;
 
@@ -1205,8 +1280,7 @@ export class NetworkActors {
 
         if (!object || object.kind === "user") return;
 
-        object.isRemoved = true;
-        object.resolveActor(null);
+        this.markObjectRemoved(object);
         this.objects.delete(objectId);
         this.appearances.delete(objectId);
 
@@ -1276,7 +1350,8 @@ export class NetworkActors {
 
     public getDice() { return this.dice; }
 
-    public getNameplates(): Nameplate_T[] {
+    // The HUD consumes each frame synchronously. Other readers still get independent snapshots.
+    public getNameplates(reuse?: WeakMap<BaseActor, Nameplate_T>): Nameplate_T[] {
         const player = this.network.getParent().getComponent("render").player;
         const mouseTarget = this.network.getParent().getComponent("input").getMouseTarget();
         const plates: Nameplate_T[] = [];
@@ -1303,36 +1378,40 @@ export class NetworkActors {
                 this.network.items.privateStoreBuyMsgs :
                 object.privateStoreType === GamePackets.PrivateStoreType_T.STORE_PRIVATE_MANUFACTURE ? this.network.items.recipeShopMessages : this.network.items.privateStoreSellMsgs;
 
-            plates.push({
-                actor,
-                name: object.name,
-                title: object.title,
-                isNpc: object.kind === "npc",
-                hasQuestMark: object.hasQuestMark,
-                isSummon: object.isSummon,
-                isAttackable: object.isAttackable,
-                isSelf: object.objectId === this.userId,
-                isPartyMember: this.network.community.partyMembers.has(object.objectId),
-                isPledgeMember: clanId !== 0 && object.clanId === clanId,
-                isDead: object.isDead || object.waitType === GamePackets.WaitType_T.WT_START_FAKEDEATH,
-                isSitting: object.waitType === GamePackets.WaitType_T.WT_SITTING,
-                isChairSitting: object.waitType === GamePackets.WaitType_T.WT_SITTING && object.chairStaticObjectId > 0,
-                abnormalState: object.abnormalState,
-                karma: object.karma,
-                pvpFlag: object.pvpFlag,
-                recommendations: object.recommendations,
-                nameColor: object.nameColor,
-                titleColor: object.titleColor,
-                clanCrestId: object.clanCrestId,
-                allyCrestId: object.allyCrestId,
-                isTarget,
-                isMouseTarget,
-                isChatRange: distance <= display.dist,
-                privateStoreType: object.privateStoreType,
-                matchedStoreType: object.matchedStoreType,
-                storeMessage: storeMessages.get(object.objectId) || "",
-                chatMessage: now - object.chatTime < CHAT_BALLOON_TIME ? object.chatMessage : null
-            });
+            let plate = reuse?.get(actor);
+            if (!plate) {
+                plate = { actor } as Nameplate_T;
+                reuse?.set(actor, plate);
+            }
+            plate.name = object.name;
+            plate.title = object.title;
+            plate.isNpc = object.kind === "npc";
+            plate.hasQuestMark = object.hasQuestMark;
+            plate.isSummon = object.isSummon;
+            plate.isAttackable = object.isAttackable;
+            plate.isSelf = object.objectId === this.userId;
+            plate.isPartyMember = this.network.community.partyMembers.has(object.objectId);
+            plate.isPledgeMember = clanId !== 0 && object.clanId === clanId;
+            plate.isDead = object.isDead || object.waitType === GamePackets.WaitType_T.WT_START_FAKEDEATH;
+            plate.isSitting = object.waitType === GamePackets.WaitType_T.WT_SITTING;
+            plate.isChairSitting = object.waitType === GamePackets.WaitType_T.WT_SITTING && object.chairStaticObjectId > 0;
+            plate.abnormalState = object.abnormalState;
+            plate.karma = object.karma;
+            plate.pvpFlag = object.pvpFlag;
+            plate.recommendations = object.recommendations;
+            plate.nameColor = object.nameColor;
+            plate.titleColor = object.titleColor;
+            plate.clanCrestId = object.clanCrestId;
+            plate.allyCrestId = object.allyCrestId;
+            plate.relation = object.relation;
+            plate.isTarget = isTarget;
+            plate.isMouseTarget = isMouseTarget;
+            plate.isChatRange = distance <= display.dist;
+            plate.privateStoreType = object.privateStoreType;
+            plate.matchedStoreType = object.matchedStoreType;
+            plate.storeMessage = storeMessages.get(object.objectId) || "";
+            plate.chatMessage = now - object.chatTime < CHAT_BALLOON_TIME ? object.chatMessage : null;
+            plates.push(plate);
         }
 
         return plates;

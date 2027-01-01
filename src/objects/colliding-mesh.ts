@@ -1,4 +1,5 @@
 import { NativeFunctionIndex_T } from "../ue-script/native-function-index";
+import { getScriptPropertyName } from "../ue-script/script-properties";
 import { World, Collider, RigidBody, ColliderDesc, RigidBodyDesc } from "@dimforge/rapier3d";
 import type { ActorCollisionProfile_T, CollisionPrimitive_T, CollisionTriangleIndex_T, ICollidable } from "./objects";
 import LitActorMesh, { MeshLight_T } from "./lit-actor";
@@ -220,7 +221,7 @@ export class CollidingMesh extends LitActorMesh implements ICollidable {
 
     public getUnrealScriptProperty(id: string): ScriptValue_T {
         if (!this.scriptProperties) return null;
-        if (id.slice(id.lastIndexOf(".") + 1).toLowerCase() === "location") return this.getWorldPosition(tmpPosition).toArray();
+        if (getScriptPropertyName(id) === "location") return this.getWorldPosition(tmpPosition).toArray();
 
         return Actor.prototype.getUnrealScriptProperty.call(this, id);
     }

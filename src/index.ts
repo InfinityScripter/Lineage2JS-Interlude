@@ -9,13 +9,22 @@ let isStarting = true;
 
 async function start(): Promise<void> {
     if (params.has("clearCache")) {
-        setLoadingProgress(null, loadingTexts.clearCache(), true, false);
-        const root = await navigator.storage.getDirectory();
-        for await (const name of root.keys()) await root.removeEntry(name, { recursive: true });
-
+        // Consume the one-shot request even if the browser denies storage or a worker holds a file.
         const url = new URL(location.href);
         url.searchParams.delete("clearCache");
         history.replaceState(history.state, "", url);
+
+        if (navigator.storage?.getDirectory) {
+            setLoadingProgress(null, loadingTexts.clearCache(), true, false);
+            try {
+                const root = await navigator.storage.getDirectory();
+                for await (const name of root.keys()) {
+                    if (name === "asset-cache" || name === "decode-cache") await root.removeEntry(name, { recursive: true });
+                }
+            } catch (error) {
+                console.warn("Could not clear the local game cache. Continuing startup.", error);
+            }
+        }
     }
 
     if (params.has("skillViewer")) await runSkillViewer(params.get("skillViewer") === "player");
@@ -45,4 +54,8 @@ function onLoadingError(error: any) {
 window.addEventListener("error", event => onLoadingError(event.error ?? event.message));
 window.addEventListener("unhandledrejection", event => onLoadingError(event.reason));
 
-void start();
+void start().catch(error => {
+    if (!document.body.hasAttribute("data-gpu-unavailable")) throw error;
+    // The dedicated graphics screen is already visible. Do not replace it with a file picker.
+    console.warn("WebGL 2 could not start.", error);
+});

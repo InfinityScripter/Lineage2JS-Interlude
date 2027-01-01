@@ -1,8 +1,11 @@
 import NDomLayer, { NDOM_EDIT_TEXTURES } from "./ndom";
 import CHtmlMultiEdit from "./c-html-multi-edit";
+import NCComboBox, { COMBO_ROW } from "./nc-combo-box";
 import { FontType_T } from "./nwindow-canvas";
 import { SKIN_SLOTS } from "./skin-textures";
 import NWindowStyle from "./nwindow-style";
+import { createTouchService } from "./touch-service-page";
+import { isHovered } from "../touch/touch-mode";
 
 const TEXT_COLOR = NWindowStyle.DEFAULT_COLOR;
 const LINK_COLOR = NWindowStyle.HTML_LINK_COLOR;
@@ -24,8 +27,8 @@ const DEFAULT_BACK = "NWindow.WhiteTexture";
 const TEXT_ENTITIES = [["&nbsp;", " "], ["&apos;", "'"], ["&quot;", "\""], ["&amp;", "&"], ["&lt;", "<"], ["&gt;", "> "], ["&#160;", " "]]; // 0x100449e0, table 0x102369e4.
 
 const TAG_TABLE: [string, string[]][] = [ // Tag table 0x10234020, attribute lists verbatim (misspellings and unsorted lists included, both are binary-searched).
-    ["A", ["ACTION", "CMD", "HREF", "LINK", "MSG"]], ["ADDRESS", []], ["B", []], ["BAR", ["ALIGN", "DISABLED", "HEIGHT", "MAX", "MIN", "NAME", "TOOLTIP", "VALUE", "WIDTH"]],
-    ["BODY", ["DEFFIXEDFONT", "DEFFON"]], ["BR", []], ["BR1", []], ["BUTTON", ["ACTION", "BACK", "FORE", "HEIGHT", "VALUE", "WIDTH"]],
+    ["A", ["ACTION", "CMD", "GROUP", "HREF", "LINK", "MSG", "TITLE"]], ["ADDRESS", []], ["B", []], ["BAR", ["ALIGN", "DISABLED", "HEIGHT", "MAX", "MIN", "NAME", "TOOLTIP", "VALUE", "WIDTH"]],
+    ["BODY", ["DEFFIXEDFONT", "DEFFON", "HINT", "MODE", "SERVICE", "STATUS", "SUGGESTION", "TITLE"]], ["BR", []], ["BR1", []], ["BUTTON", ["ACTION", "BACK", "FORE", "GROUP", "HEIGHT", "TITLE", "VALUE", "WIDTH"]],
     ["CENTER", []], ["COMBOBOX", ["LIST", "SEL", "VAR", "WIDTH"]], ["COMMENT", []], ["EDIT", ["ACTION", "HEIGHT", "LENGTH", "TYPE", "VAR", "WIDTH"]],
     ["EXTEND", []], ["FONT", ["COLOR", "FACE", "SIZE", "FG", "B"]], ["H1", []], ["H2", []], ["H3", []], ["H4", []], ["H5", []], ["H6", []], ["H7", []], ["HEAD", []],
     ["HTML", ["HEIGHT", "IMGSRC", "NOSCROLLBAR", "QUERYDELAY", "TEXTANI", "WIDTH", "X", "Y"]], ["I", []], ["IMG", ["HEIGHT", "SRC", "TOOLTIP", "WIDTH"]],
@@ -35,7 +38,7 @@ const TAG_TABLE: [string, string[]][] = [ // Tag table 0x10234020, attribute lis
     ["STRIKE", []], ["SUB", []], ["SUP", []],
     ["TABLE", ["ALIGN,", "BACKGROUND", "BGCOLOR", "BORDER", "BORDERCOLOR", "BORDERCOLORDARK", "BORDERCOLORLIGHT", "CELLPADDING", "CELLSPACING", "HEIGHT", "WIDTH"]],
     ["TD", ["ALIGN", "BACKGROUND", "BGCOLOR", "BORDER", "FIXWIDTH", "HEIGHT", "VALIGN", "WIDTH"]], ["TEXTAREA", ["ALIGN", "DISABLED", "NAME", "ROWS", "TOOLTIP"]],
-    ["TEXTCODE", []], ["TITLE", []], ["TR", []], ["TT", []], ["U", []], ["UL", ["TYPE"]], ["UNKNOWN", []], ["VAR", []],
+    ["TEXTCODE", []], ["TITLE", []], ["TR", ["HINT", "TITLE", "VIEW"]], ["TT", []], ["U", []], ["UL", ["TYPE"]], ["UNKNOWN", []], ["VAR", []],
     ["VOLUMN", ["DISABLED", "NAME", "MIN", "MAX", "READONL", "SIZE", "TOOLTIP", "VALUE"]]
 ];
 
@@ -44,13 +47,13 @@ const VALIGN_CSS = ["top", "middle", "top", "bottom"];
 
 type HtmlSegment_T = { text: string, color: number };
 type HtmlWord_T = { element: HTMLSpanElement, segments: HtmlSegment_T[], space: Text, last: HTMLDivElement, width: number, advance: number };
-type HtmlToken_T = { tag: string, isOpen: boolean, attrs: Record<string, string>, segments: HtmlSegment_T[] };
+export type HtmlToken_T = { tag: string, isOpen: boolean, attrs: Record<string, string>, segments: HtmlSegment_T[] };
 type HtmlBlock_T = { element: HTMLElement, paragraph: HTMLDivElement, paragraphAlign: number, width: number, textWidth: number, wordWidth: number, minimumWidth: number, tables: HtmlTable_T[], parent: HtmlBlock_T, verticalOffset: number };
 type HtmlCell_T = { element: HTMLTableCellElement, block: HtmlBlock_T, fixedWidth: number };
 type HtmlColumn_T = { width: number, minimumWidth: number, wordWidth: number };
 type HtmlTable_T = { table: HTMLTableElement, frame: SVGSVGElement, row: HTMLTableRowElement, cell: HTMLTableCellElement, border: number, padding: number, spacing: number, width: number, height: number, isPercentage: boolean, rows: HtmlCell_T[][], columns: HtmlColumn_T[], naturalWidth: number, minimumWidth: number, wordWidth: number };
 type HtmlLink_T = { target: string, isUnderlined: boolean, msg: string };
-type HtmlVariable_T = { name: string, isMultiline: boolean, edit: { getValue(): string, setValue(value: string): void }, holder: HTMLElement, block: HtmlBlock_T };
+type HtmlVariable_T = { name: string, isMultiline: boolean, isList?: boolean, edit: { getValue(): string, setValue(value: string): void }, holder: HTMLElement, block: HtmlBlock_T };
 
 function measureHtmlTable(table: HtmlTable_T) { // NWindow 0x1003e2e2..0x1003e477.
     for (const row of table.rows) for (let i = 0; i < row.length; i++) {
@@ -482,6 +485,9 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
     public onWrite: (kind: string, arg1: string, arg2: string, arg3: string, arg4: string, arg5: string) => void = null;
     public onLink: (path: string) => void = null;
     public onFile: (path: string) => void = null;
+    protected bindBoardButton?(button: HTMLElement, label: string, action: string): void;
+    protected cancelPendingAction?(): void;
+    protected servicePage: HTMLElement = null;
     public onHide: () => void = null;
     public onConfirm: (text: string, onOk: () => void) => void = null;
     protected readonly layer: NDomLayer;
@@ -543,7 +549,7 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
             this.scrollBy(direction * this.getLineStep());
 
             const timer = window.setInterval(() => {
-                if (button.matches(":hover")) this.scrollBy(direction * this.getLineStep());
+                if (isHovered(button)) this.scrollBy(direction * this.getLineStep());
             }, REPEAT_PERIOD);
             const stop = () => {
                 window.clearInterval(timer);
@@ -604,13 +610,19 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
 
     public tick(deltaSeconds: number) { this.arrMultiEdits.forEach(edit => edit.tick(deltaSeconds)); }
 
-    public async setHtml(html: string) { // Load from string 0x100419d0: tokenize, build, layout, create controls.
-        const serial = ++this.loadSerial;
-        const tokens = tokenizeHtml(html);
+    protected resolveNames(html: string): string { // the codes at 0x24a254 of Interlude NWindow.dll: the server writes an id, the client puts the name of an item, a character, a skill or a client text
+        const strings = this.layer.getManager().strings;
+        const names: Record<string, Record<number, string>> = { "#": strings.itemNames, "@": strings.npcNames, "^": strings.skillNames, "$": strings.sysStrings };
+
+        return html.replace(/&(?:amp;)?([#@^$])(\d+)(?:\.\d+)?;/g, (code, kind, id) => code === "&#10;" || code === "&#160;" ? code : names[kind][id] ?? code);
+    }
+
+    private async loadControlTextures(tokens: HtmlToken_T[]) {
         const textures: string[] = [], images: string[] = [];
 
         for (const token of tokens) {
             if (token.tag === "MULTIEDIT") textures.push(...CHtmlMultiEdit.getTextures());
+            if (token.tag === "COMBOBOX") textures.push(...NCComboBox.getTextures());
             if (token.tag === "IMG" && token.attrs.SRC) images.push(`?${token.attrs.SRC}`);
             if (token.tag === "HTML" && token.attrs.IMGSRC) textures.push(`?${token.attrs.IMGSRC}`);
             if (token.tag === "BUTTON") {
@@ -621,8 +633,29 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
         }
 
         await Promise.all([this.layer.loadTextures(textures), this.layer.loadTextures(images, [], false)]);
+    }
 
-        if (serial !== this.loadSerial) return;
+    public async setHtml(html: string) { // Load from string 0x100419d0: tokenize, build, layout, create controls.
+        const serial = ++this.loadSerial;
+        const tokens = tokenizeHtml(this.resolveNames(html));
+
+        // Service controls use CSS. Waiting for classic textures can leave the window blank on entry.
+        this.servicePage?.remove();
+        const current = () => serial === this.loadSerial && this.servicePage && !this.element.parentElement.hidden;
+        this.servicePage = createTouchService(this.element.parentElement, tokens,
+            action => { if (current()) this.dispatch(action); }, async () => {
+                if (!current()) return;
+                this.cancelPendingAction?.();
+                await this.loadControlTextures(tokens);
+                if (serial !== this.loadSerial || !this.servicePage) return;
+                this.servicePage.remove();
+                this.servicePage = null;
+                this.build(tokens);
+            }, () => { if (current()) this.onHide?.(); }, this.bindBoardButton?.bind(this));
+        if (!this.servicePage) {
+            await this.loadControlTextures(tokens);
+            if (serial !== this.loadSerial) return;
+        }
 
         this.content.replaceChildren();
         this.variables = [];
@@ -632,9 +665,7 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
         if (this.background) this.background.remove();
 
         this.background = null;
-        this.build(tokens);
-        this.contentHeight = this.content.offsetHeight;
-        this.setScroll(0);
+        if (!this.servicePage) this.build(tokens);
     }
 
     protected build(tokens: HtmlToken_T[]) {
@@ -732,7 +763,8 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
                     const action = attrs.ACTION || "";
                     const holder = addHolder(addRow(), width, height);
 
-                    this.layer.button(holder, 0, 0, width, height, this.layer.hasTexture(fore) ? fore : null, this.layer.hasTexture(back) ? back : null, null, label, () => this.dispatch(action));
+                    const button = this.layer.button(holder, 0, 0, width, height, this.layer.hasTexture(fore) ? fore : null, this.layer.hasTexture(back) ? back : null, null, label, () => this.dispatch(action));
+                    this.bindBoardButton?.(button, label, action);
                     break;
                 }
                 case "EDIT": { // EDIT 0x10040bfd: defaults 50x15, element height HEIGHT+6, TYPE "password" masks.
@@ -756,6 +788,19 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
                     edit.input.setAttribute("aria-label", attrs.VAR || "");
                     this.arrMultiEdits.push(edit);
                     this.variables.push({ name: attrs.VAR, isMultiline: true, edit, holder, block: getBlock() });
+                    break;
+                }
+                case "COMBOBOX": { // LIST holds the entries, the first one is chosen unless SEL names another
+                    if (!token.isOpen) break;
+
+                    const width = "WIDTH" in attrs ? atoi(attrs.WIDTH) : 50, items = (attrs.LIST || "").split(";").filter(Boolean);
+                    const holder = addHolder(addRow(), width, COMBO_ROW + LINE_SPACING);
+                    const combo = new NCComboBox(this.layer, holder, 0, 0, width, COMBO_ROW);
+
+                    holder.style.zIndex = getBlock().element.style.zIndex = "1"; // the open list covers the rows below
+                    combo.setItems(items);
+                    combo.setSelected(Math.max(0, items.indexOf(attrs.SEL)));
+                    this.variables.push({ name: attrs.VAR, isMultiline: false, isList: true, edit: { getValue: () => items[combo.getSelected()] || "", setValue: value => combo.setSelected(items.indexOf(value)) }, holder, block: getBlock() });
                     break;
                 }
                 case "TABLE": { // TABLE 0x1003e110: border 0, cellpadding 1, cellspacing 2 by default (ctor 0x1003dfb0); "ALIGN," never matches.
@@ -877,6 +922,8 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
             this.background = this.layer.tile(this.element, 0, 0, width, this.height, 0, 0, width, this.height, backgroundPath);
             this.element.insertBefore(this.background, this.content);
         }
+        this.contentHeight = this.content.offsetHeight;
+        this.setScroll(0);
     }
 
     protected layoutTableHeights() {
@@ -947,6 +994,7 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
                     if (link && link.target !== null) {
                         const target = link.target;
 
+                        word.classList.add("ndom-link");
                         word.addEventListener("click", () => {
                             this.layer.getManager().playButtonSound(true);
                             if (link.isUnderlined) { if (this.onFile) this.onFile(target); }
@@ -1112,17 +1160,15 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
 
             if (value === null) return 0;
 
-            let arg4 = "-", arg5 = "-";
+            let arg4 = "-", arg5 = "-"; // NWindow.dll 0x1013d3f3: pages 4, 5 and 7 send a dash, every other page sends its field
 
-            if (tokens[0] === "4" || tokens[0] === "5" || tokens[0] === "7") {
+            if (tokens[0] !== "4" && tokens[0] !== "5" && tokens[0] !== "7") {
                 if (tokens.length < 5) return 0;
 
                 arg4 = this.getVariable(tokens[4]);
                 if (arg4 === null) return 0;
             }
-            if (tokens[0] === "4" || tokens[0] === "7") {
-                if (tokens.length < 6) return 0;
-
+            if (tokens[0] !== "4" && tokens[0] !== "7" && tokens.length > 5) {
                 arg5 = this.getVariable(tokens[5]);
                 if (arg5 === null) return 0;
             }

@@ -95,7 +95,10 @@ export class SectorOcclusion {
 
     public remove(sector: SectorObject): void {
         this.invalidate();
+        this.terrainDecoration.invalidate();
         this.occluders.length = 0;
+        this.opaque.length = 0;
+        if (this.activeSector === sector) this.activeSector = null;
         const record = this.sectors.get(sector);
         if (!record) return;
         record.proxy.removeFromParent();

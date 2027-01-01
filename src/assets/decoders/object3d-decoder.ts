@@ -23,22 +23,24 @@ import SwayingObject from "../../objects/swaying-object";
 import TerrainDecoration from "../../objects/terrain-decoration";
 import LocalSpaceSkeleton from "../../objects/local-space-skeleton";
 import BSPCollider from "../../objects/bsp-collider";
-import LitSkinnedMesh from "../../objects/lit-skinned-mesh";
+import LitSkinnedMesh, { type PawnGeometry_T } from "../../objects/lit-skinned-mesh";
+import { isTouchMode } from "../../touch/touch-mode";
 import UnScriptVM from "../../ue-script/vm";
 import type { ParticleMaterialInitSettings_T } from "../../materials/particle-material/particle-material";
 import type { DecodeLibrary, IGeometryDecodeInfo, IndexTypedArray, IndexTypedArrayAttribute, IBaseObjectDecodeInfo, IBaseObjectOrInstanceDecodeInfo } from "@l2js/engine";
-import type { IAnimationNotifyDecodeInfo, ISkinNotifyDecodeInfo } from "@l2js/engine/contracts/anim-notify";
+import { readCharacterTracks } from "../decode-worker/character-animations";
 import type { IEmitterActorDecodeInfo, IEmitterDecodeInfo, IMeshEmitterDecodeInfo, ISpriteEmitterDecodeInfo, EmitterConfig_T } from "@l2js/engine/contracts/emitter";
 import type { ILightDecodeInfo, ISunLightDecodeInfo } from "@l2js/engine/contracts/light";
 import type { IBaseMaterialDecodeInfo, IMaterialGroupDecodeInfo, IShaderDecodeInfo, IParticleMaterialDecodeInfo } from "@l2js/engine/contracts/material";
 import type { IEdgesObjectDecodeInfo, IStaticMeshObjectDecodeInfo, IStaticMeshActorDecodeInfo } from "@l2js/engine/contracts/mesh";
-import type { IBoneDecodeInfo, IKeyframeDecodeInfo_T, IAnimationSequenceDecodeInfo, ISkinnedMeshObjectDecodeInfo } from "@l2js/engine/contracts/skeletal-mesh";
+import type { IBoneDecodeInfo, IKeyframeDecodeInfo_T, ISkinnedMeshObjectDecodeInfo } from "@l2js/engine/contracts/skeletal-mesh";
 import type { ITerrainSegmentDecodeInfo, ITerrainDecorationDecodeInfo } from "@l2js/engine/contracts/terrain";
 import type { ITextureDecodeInfo } from "@l2js/engine/contracts/texture";
 import type { IBaseZoneDecodeInfo, IBSPSectionDecodeInfo_T } from "@l2js/engine/contracts/zone";
 
 const cacheGeometries = new WeakMap<IGeometryDecodeInfo, THREE.BufferGeometry>();
 const cacheGeometriesByName = new Map<string, WeakRef<THREE.BufferGeometry>>();
+const cacheCharacterAnimations = new WeakMap<ISkinnedMeshObjectDecodeInfo["animations" | "packedAnimations"], Record<string, AnimationClip>>();
 const cacheAnimationSets = new Map<string, Record<string, AnimationClip>>();
 const cacheAnimationBuffers = new WeakSet<IKeyframeDecodeInfo_T[]>();
 
@@ -55,8 +57,10 @@ function getAttributeForTypedArray(IndexArrayConstructor: IndexTypedArray): Inde
     }
 }
 
-function fetchGeometry(info: IGeometryDecodeInfo) {
-    const name = (info as any).assetName as string;
+function fetchGeometry(info: IGeometryDecodeInfo): PawnGeometry_T {
+    const lod = info.crowdLod && isTouchMode() ? info.crowdLod : null;
+    const assetName = (info as any).assetName as string;
+    const name = assetName && lod ? `${assetName}:lod` : assetName;
 
     const cached = name ? cacheGeometriesByName.get(name)?.deref() : null;
 
@@ -69,7 +73,7 @@ function fetchGeometry(info: IGeometryDecodeInfo) {
     }
 
     const arrUvs = info.attributes.uvs instanceof Array ? info.attributes.uvs : [info.attributes.uvs];
-    const geometry = new BufferGeometry();
+    const geometry: PawnGeometry_T = new BufferGeometry();
 
     arrUvs.forEach((arrUv, i) => {
         if (!arrUv) return;
@@ -114,6 +118,8 @@ function fetchGeometry(info: IGeometryDecodeInfo) {
         }
     }
 
+    // A cached mesh may already be bound to a skeleton and retained by the crowd.
+    if (lod) geometry.crowdLod = fetchGeometry(lod);
     cacheGeometries.set(info, geometry);
     if (name) {
         cacheGeometriesByName.set(name, new WeakRef(geometry));
@@ -166,6 +172,13 @@ function applySimpleProperties<T extends THREE.Object3D>(library: DecodeLibrary,
 }
 
 
+function getEmitterSound(library: DecodeLibrary, name: string) {
+    const sound = library.soundBlobCache.get(name);
+
+    // Pawn copies share the bytes, but reading uri creates a new blob URL and a separate audio cache entry.
+    return sound?.data ?? sound?.uri;
+}
+
 function decodeEmitterObject(library: DecodeLibrary, info: IEmitterActorDecodeInfo) {
     const object = decodeSimpleObject(library, EmitterActor, info) as EmitterActor;
 
@@ -176,11 +189,15 @@ function decodeEmitterObject(library: DecodeLibrary, info: IEmitterActorDecodeIn
     object.speedRate = info.speedRate;
 
     if (info.spawnSound) {
-        const sound = library.soundBlobCache.get(info.spawnSound.soundName);
+        const dataUris = info.spawnSound.soundNames.map(name => {
+            const sound = getEmitterSound(library, name);
 
-        if (!sound?.uri) throw new Error(`Emitter '${info.name}' spawn sound '${info.spawnSound.soundName}' has no audio URI.`);
+            if (!sound) throw new Error(`Emitter '${info.name}' spawn sound '${name}' has no audio data or URI.`);
 
-        object.spawnSound = { ...info.spawnSound, dataUri: sound.uri };
+            return sound;
+        });
+
+        object.spawnSound = { ...info.spawnSound, dataUris };
     }
 
     if (info.rotating) object.setRotating(info.rotating);
@@ -912,8 +929,10 @@ function decodeBones(library: DecodeLibrary, infos: IBoneDecodeInfo[]): Bone[] {
     return bones;
 }
 
-function decodeAnimation(_library: DecodeLibrary, name: string, info: IKeyframeDecodeInfo_T[], sequence: IAnimationSequenceDecodeInfo, notifications: IAnimationNotifyDecodeInfo[], skinNotify: ISkinNotifyDecodeInfo) {
-    if (!cacheAnimationBuffers.has(info)) {
+function decodeAnimation(actor: ISkinnedMeshObjectDecodeInfo, name: string) {
+    const sequence = actor.animationSequences[name];
+    const info = actor.packedAnimations ? readCharacterTracks(actor.packedAnimations, name) : actor.animations[name];
+    if (!actor.packedAnimations && !cacheAnimationBuffers.has(info)) {
         let size = 0, offset = 0;
         for (const track of info) size += track.times.length + track.values.length;
         const buffer = new ArrayBuffer(size * 4);
@@ -948,26 +967,42 @@ function decodeAnimation(_library: DecodeLibrary, name: string, info: IKeyframeD
     (clip as any).attackEndEffectFrame = sequence.attackEndEffectFrame;
     (clip as any).framerate = sequence.framerate;
     (clip as any).groupNames = sequence.groupNames;
-    (clip as any).animationNotifies = notifications;
-    (clip as any).skinNotify = skinNotify;
+    (clip as any).animationNotifies = actor.animationNotifies[name] || [];
+    (clip as any).skinNotify = actor.skinNotifies[name];
 
     return clip;
 }
 
-export function decodeAnimations(library: DecodeLibrary, info: ISkinnedMeshObjectDecodeInfo): Record<string, AnimationClip> {
-    if (info.animationSet && cacheAnimationSets.has(info.animationSet))
-        return cacheAnimationSets.get(info.animationSet)!;
+export function decodeAnimations(_library: DecodeLibrary, info: ISkinnedMeshObjectDecodeInfo): Record<string, AnimationClip> {
+    // Outfits share the source tracks in decodeCharacter. Later NPC loads can send just the set name.
+    const character = info.animationSet?.startsWith("character_");
+    const source = info.packedAnimations ?? info.animations;
+    const cached = character ? cacheCharacterAnimations.get(source) : cacheAnimationSets.get(info.animationSet);
+    if (cached) return cached;
 
-    if (info.animationSet && Object.keys(info.animations).length === 0)
+    const names = Object.keys(info.packedAnimations?.clips ?? info.animations);
+    if (info.animationSet && !names.length)
         throw new Error(`Animation set '${info.animationSet}' has not been decoded.`);
 
-    const animations = Object.keys(info.animations).reduce((acc, k) => {
-        acc[k] = decodeAnimation(library, k, info.animations[k], info.animationSequences[k], info.animationNotifies[k] || [], info.skinNotifies[k]);
+    const animations: Record<string, AnimationClip> = {};
+    for (const name of names) {
+        if (!info.packedAnimations) {
+            animations[name] = decodeAnimation(info, name);
+            continue;
+        }
+        // Movement and equipment look up names before the clip is ever played.
+        Object.defineProperty(animations, name, {
+            enumerable: true, configurable: true,
+            get() {
+                const value = decodeAnimation(info, name);
+                Object.defineProperty(animations, name, { value, writable: true, configurable: true, enumerable: true });
+                return value;
+            }
+        });
+    }
 
-        return acc;
-    }, {} as Record<string, AnimationClip>);
-
-    if (info.animationSet) cacheAnimationSets.set(info.animationSet, animations);
+    if (character) cacheCharacterAnimations.set(source, animations);
+    else if (info.animationSet) cacheAnimationSets.set(info.animationSet, animations);
 
     return animations;
 }
@@ -1102,7 +1137,7 @@ function decodeEmitterConfig(info: IEmitterDecodeInfo, library: DecodeLibrary) {
         forcedLifeTime: info.forcedLifeTime,
         forcedFade: info.forcedFade,
         forcedMaxParticles: info.forcedMaxParticles,
-        sounds: info.sounds?.map(sound => ({ ...sound, dataUri: library.soundBlobCache.get(sound.soundName)?.uri })),
+        sounds: info.sounds?.map(sound => ({ ...sound, dataUri: getEmitterSound(library, sound.soundName) })),
         settings: info.settings
     };
 }

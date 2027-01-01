@@ -127,6 +127,8 @@ export type ICharacterEquipment = {
     hair?: number;
     back?: number;
     enchantLevel?: number;
+    augmentationId?: number;
+    variation?: [number, number];
 };
 
 export type IWeaponEnchantMesh = {
@@ -134,7 +136,7 @@ export type IWeaponEnchantMesh = {
     skin: string;
     scale: [number, number, number];
     offset: [number, number, number];
-    colors: number[][];
+    level: number; // 0 for a hero weapon, it keeps its own colors
 };
 
 export type IWeaponEnchantEffect = {

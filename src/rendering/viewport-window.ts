@@ -7,6 +7,8 @@ const TAN_HALF_FOV = Math.tan(Math.PI / 6);
 type ViewObjectState_T = {
     object: any,
     visible: boolean,
+    lowDetail?: boolean,
+    isDistant?: boolean,
     renderOrder: number,
     groups: any[],
     index: any,
@@ -114,6 +116,10 @@ export class ViewportWindow {
                 this.cacheObjects.set(object, state);
             }
             state.visible = object.visible;
+            if (node.actorRenderable) {
+                state.lowDetail = node.actorRenderable.lowDetail;
+                state.isDistant = node.actorRenderable.isDistant;
+            }
             state.renderOrder = object.renderOrder;
             state.groups = node.geometry ? node.geometry.groups : null;
             state.index = node.isBatch && node.geometry ? node.geometry.index : null;
@@ -170,6 +176,10 @@ export class ViewportWindow {
         for (const state of this.arrObjects) {
             const object = state.object;
             object.visible = state.visible;
+            if (object.actorRenderable) {
+                object.actorRenderable.lowDetail = state.lowDetail;
+                object.actorRenderable.isDistant = state.isDistant;
+            }
             object.renderOrder = state.renderOrder;
             if (state.rangeFade !== undefined) object.setRangeFade(state.rangeFade);
             if (state.groups) object.geometry.groups = state.groups;

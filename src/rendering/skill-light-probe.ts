@@ -26,8 +26,7 @@ export class SkillLightProbe {
     protected readonly effects = new Map<Object3D, EffectLight_T>();
     protected readonly arrLights: EffectLight_T[] = [];
     protected readonly pawns = new WeakMap<Object3D, NPawnLightComponent>();
-    protected readonly cacheTextures = new WeakMap<Texture, Color>();
-    protected readonly pixels = new Uint8Array(8 * 8 * 4);
+    protected readonly cacheTextures = new WeakMap<Texture, Color | null>(); // null while the GPU still owes the pixels
     protected readonly target = new WebGLRenderTarget(8, 8, { depthBuffer: false });
     protected readonly material = new ShaderMaterial({
         uniforms: { map: { value: null } }, blending: NoBlending, depthTest: false, depthWrite: false,
@@ -187,9 +186,9 @@ export class SkillLightProbe {
     }
 
     protected getTextureColor(renderer: WebGLRenderer, texture: Texture): Color | null {
-        let color = this.cacheTextures.get(texture);
+        const cached = this.cacheTextures.get(texture);
 
-        if (color) return color;
+        if (cached !== undefined) return cached;
 
         const target = renderer.getRenderTarget();
         const face = renderer.getActiveCubeFace(), mip = renderer.getActiveMipmapLevel();
@@ -201,17 +200,29 @@ export class SkillLightProbe {
             const isReady = program && program.isReady();
             this.quad.render(renderer);
             if (!isReady) return null;
-            renderer.readRenderTargetPixels(this.target, 0, 0, 8, 8, this.pixels);
+            this.cacheTextures.set(texture, null);
+            void this.readTextureColor(renderer, texture);
         } finally {
             renderer.setRenderTarget(target, face, mip);
             this.material.uniforms.map.value = null;
         }
+        return null;
+    }
 
-        color = new Color(0, 0, 0);
+    protected async readTextureColor(renderer: WebGLRenderer, texture: Texture): Promise<void> { // a blocking read held the frame until the GPU drew everything before it
+        const pixels = new Uint8Array(8 * 8 * 4);
+
+        try { await renderer.readRenderTargetPixelsAsync(this.target, 0, 0, 8, 8, pixels); }
+        catch { // the context was lost on the way, the next light asks again
+            this.cacheTextures.delete(texture);
+            return;
+        }
+
+        const color = new Color(0, 0, 0);
         let weight = 0;
 
-        for (let i = 0; i < this.pixels.length; i += 4) {
-            const r = this.pixels[i] / 255, g = this.pixels[i + 1] / 255, b = this.pixels[i + 2] / 255;
+        for (let i = 0; i < pixels.length; i += 4) {
+            const r = pixels[i] / 255, g = pixels[i + 1] / 255, b = pixels[i + 2] / 255;
             const brightness = Math.max(r, g, b);
 
             color.r += r * brightness;
@@ -221,7 +232,6 @@ export class SkillLightProbe {
         }
         if (weight > 0) color.multiplyScalar(1 / weight);
         this.cacheTextures.set(texture, color);
-        return color;
     }
 
     public dispose(): void {

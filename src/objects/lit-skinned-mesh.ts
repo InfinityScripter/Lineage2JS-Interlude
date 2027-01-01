@@ -13,8 +13,11 @@ const arrEmptyLights: DynamicLight[] = [];
 const arrEmptyPawnLights: PawnLight_T[] = [];
 const arrNoAmbient = [0, 0, 0];
 
+export type PawnGeometry_T = BufferGeometry & { crowdLod?: BufferGeometry };
+
 export class LitSkinnedMesh extends SkinnedMesh {
     declare public readonly isLitSkinnedMesh: boolean;
+    declare public geometry: PawnGeometry_T;
     declare public skeleton: LocalSpaceSkeleton;
 
     public scaledGlow: number = 1;
@@ -39,6 +42,7 @@ export class LitSkinnedMesh extends SkinnedMesh {
     public bind(skeleton: LocalSpaceSkeleton, bindMatrix?: Matrix4): void {
         super.bind(skeleton, bindMatrix);
         skeleton.addGeometry(this.geometry);
+        if (this.geometry.crowdLod) skeleton.addGeometry(this.geometry.crowdLod);
     }
 
     public updateActorLighting(zoneInfo: any, lights: DynamicLight[], sunAmbient: ColorByte, pawnLights: readonly PawnLight_T[] = arrEmptyPawnLights, sphere: Sphere = null) {

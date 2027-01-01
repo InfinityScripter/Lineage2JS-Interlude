@@ -1,3 +1,5 @@
+import { isTouchMode, setTouchMode } from "../touch/touch-mode";
+import { useRussian } from "../preferences";
 import { PartyLootType_T } from "../network/game-packets";
 import { type default as NDomLayer, NDOM_SCROLL_TEXTURES, type NDomButton_T, type NDomCheckBox_T, type NDomScrollPane_T } from "./ndom";
 import NCFrameCtrl from "./nc-frame-ctrl";
@@ -29,6 +31,7 @@ export const PAWN_LIMITS = [50, 100, 200, 300, 400, 10000];
 export class NCOptionWnd {
     public static getTextures() { return [TEX_BACK, TEX_TAB_BACK, TEX_TAB, TEX_TAB_SELECTED, TEX_BUTTON, TEX_BUTTON_DOWN, TEX_INITIALIZE, TEX_INITIALIZE_DOWN, "L2UI.Control.CheckBox", "L2UI.ActionWnd.CheckBox_checked", ...NDOM_SCROLL_TEXTURES, ...NCComboBox.getTextures(), ...NCFrameCtrl.getTextures()]; }
     public readonly element: HTMLDivElement;
+    protected readonly isTouch = isTouchMode();
     public getOptions: () => GameOptions_T = null;
     public onApply: (options: GameOptions_T) => void = null;
     public getAudioOptions: () => AudioConfig_T = null;
@@ -104,6 +107,11 @@ export class NCOptionWnd {
     protected readonly titleStatusCp: NDomCheckBox_T;
     protected readonly titleStatusHp: NDomCheckBox_T;
     protected readonly titleStatusMp: NDomCheckBox_T;
+    protected readonly chatTime: NDomCheckBox_T;
+    protected readonly whisperAlert: NDomCheckBox_T;
+    protected readonly buffAlert: NDomCheckBox_T;
+    protected readonly damageText: NDomCheckBox_T;
+    protected readonly lowHpAlert: NDomCheckBox_T;
     protected readonly invertMouseWheel: NDomCheckBox_T;
     protected readonly forceAttackKey: NCComboBox;
     protected readonly fixedAttackKey: NCComboBox;
@@ -281,7 +289,8 @@ export class NCOptionWnd {
         this.pawnRange.element.tabIndex = 0;
         this.pawnRange.element.setAttribute("role", "combobox");
         this.pawnRange.element.setAttribute("aria-label", rangeLabel);
-        const terrainLabel = manager.getSysString(SysString_T.TerrainRange), limitLabel = manager.getSysString(SysString_T.PCNPCLimit);
+        const terrainLabel = manager.getSysString(SysString_T.TerrainRange);
+        const ru = useRussian(), limitLabel = ru ? "Игроки и NPC" : manager.getSysString(SysString_T.PCNPCLimit);
 
         const terrainText = layer.text(this.video, terrainLabel, NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 98 - layer.measureText(terrainLabel), 142);
         this.terrainRange = new NCComboBox(layer, this.video, 107, 139, 125, 17);
@@ -289,7 +298,7 @@ export class NCOptionWnd {
         this.terrainRange.element.setAttribute("aria-label", terrainLabel);
         const limitText = layer.text(this.video, limitLabel, NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 98 - layer.measureText(limitLabel), 180);
         this.pawnLimit = new NCComboBox(layer, this.video, 107, 177, 125, 17);
-        this.pawnLimit.setItems([SysString_T.None, SysString_T.VeryHigh, SysString_T.High, SysString_T.Average, SysString_T.Low, SysString_T.VeryLow].map(id => manager.getSysString(id)));
+        this.pawnLimit.setItems([ru ? "Без лимита" : "No limit", ...PAWN_LIMITS.slice(0, -1).reverse().map(String)], this.isTouch ? 42 : undefined);
         this.pawnLimit.element.setAttribute("aria-label", limitLabel);
         [this.pawnRange, this.terrainRange, this.pawnLimit].forEach((combo, index) => {
             combo.element.tabIndex = 0;
@@ -387,8 +396,14 @@ export class NCOptionWnd {
         this.titleStatusCp = layer.checkbox(game, 36, 378, 40, 12, "CP");
         this.titleStatusHp = layer.checkbox(game, 84, 378, 40, 12, "HP");
         this.titleStatusMp = layer.checkbox(game, 132, 378, 40, 12, "MP");
+        this.chatTime = layer.checkbox(game, 25, 395, 100, 12, "Time in chat");
+        this.whisperAlert = layer.checkbox(game, 135, 395, 100, 12, "Whisper sound");
+        this.buffAlert = layer.checkbox(game, 25, 412, 100, 12, "Buffs end soon");
+        this.damageText = layer.checkbox(game, 135, 412, 100, 12, "Battle numbers");
+        this.lowHpAlert = layer.checkbox(game, 25, 429, 100, 12, "Red edges at low HP");
         this.invertMouseWheel = layer.checkbox(this.controls, 25, 0, 150, 12, "Invert mouse scroll");
-        [this.enhancedAudio, ...this.nameChecks, this.autoTrackingPawn, this.useColorCursor, this.arrowMode, this.showZoneTitle, this.enterChatting, this.oldChatting, this.transparencyMode, this.systemMsgWnd, this.systemMsgWndDamage, this.systemMsgWndExpendableItem, this.titleStatus, this.titleStatusCp, this.titleStatusHp, this.titleStatusMp, this.invertMouseWheel].forEach(checkbox => {
+        const touchControls = layer.checkbox(this.controls, 25, 0, 230, 12, "Touch controls (after page reload)", setTouchMode, this.isTouch);
+        [this.enhancedAudio, ...this.nameChecks, this.autoTrackingPawn, this.useColorCursor, this.arrowMode, this.showZoneTitle, this.enterChatting, this.oldChatting, this.transparencyMode, this.systemMsgWnd, this.systemMsgWndDamage, this.systemMsgWndExpendableItem, this.titleStatus, this.titleStatusCp, this.titleStatusHp, this.titleStatusMp, this.chatTime, this.whisperAlert, this.buffAlert, this.damageText, this.lowHpAlert, this.invertMouseWheel].forEach(checkbox => {
             checkbox.tabIndex = 0;
             checkbox.addEventListener("keydown", event => {
                 if (checkbox.getAttribute("aria-disabled") === "true" || event.repeat || event.key !== " " && event.key !== "Enter") return;
@@ -442,6 +457,7 @@ export class NCOptionWnd {
             [[antiAliasingText, this.antiAliasing.element], [shaderText, this.shader.element], [skillEffectLightingText, this.skillEffectLighting.element], [ambientOcclusionText, this.ambientOcclusion.element], [shadowDistanceText, this.shadowDistance.element], [groundDetailText, this.groundDetail.element], [this.sortTransparent, this.useTrilinear], [this.staticMeshLod, this.lightShafts], [this.enhancedFog]],
             [[scaleText, this.uiScale.element]]
         ]);
+        if (this.isTouch) scaleText.closest<HTMLElement>(".ndom-options-section").hidden = true;
         layoutSections(this.audio, [audioRows]);
         const names = document.createElement("div");
 
@@ -458,6 +474,7 @@ export class NCOptionWnd {
             [[this.enterChatting, this.oldChatting], [this.autoTrackingPawn, this.useColorCursor], [this.arrowMode, this.showZoneTitle]],
             [[this.systemMsgWnd], [this.systemMsgWndDamage, this.systemMsgWndExpendableItem]],
             [[this.titleStatus], [this.titleStatusCp, this.titleStatusHp, this.titleStatusMp]],
+            [[this.chatTime, this.whisperAlert], [this.buffAlert, this.damageText], [this.lowHpAlert]],
             [[lootText, this.partyLooting.element]]
         ]);
         names.parentElement.classList.add("ndom-options-tree");
@@ -502,10 +519,10 @@ export class NCOptionWnd {
 
         resetBindings.setAttribute("aria-label", "Reset key bindings");
         this.bindKeyButton(resetBindings, () => this.resetKeyBindings());
-        this.bindingStatus = layer.text(null, "F1–F12 are reserved for shortcuts.");
+        this.bindingStatus = layer.text(null, "F1–F12, 1–= and Alt+1–= are reserved for shortcuts.");
         this.bindingStatus.classList.add("ndom-binding-status");
         this.bindingStatus.setAttribute("role", "status");
-        layoutSections(this.controls, [[[this.invertMouseWheel], ...modifierRows], [[bindingHelp], [headings], [bindings], [resetBindings], [this.bindingStatus]]]);
+        layoutSections(this.controls, [[[this.invertMouseWheel], [touchControls], ...modifierRows], [[bindingHelp], [headings], [bindings], [resetBindings], [this.bindingStatus]]]);
         resetBindings.parentElement.style.justifyContent = "center";
         this.updateKeyBindings();
         this.updateGMControls();
@@ -567,9 +584,11 @@ export class NCOptionWnd {
             this.terrainRange.setSelected(5 - this.getFogPreset());
             this.pawnLimit.setSelected(6 - this.getOptions().renderActorLimitOpt);
             this.pawnRange.setSelected(range < 1.5 ? 4 : range < 2 ? 3 : range < 2.5 ? 2 : range < 3 ? 1 : 0);
-            this.uiScales = this.getUIScales();
-            this.uiScale.setItems(this.uiScales.map(scale => `${scale * 100}%`));
-            this.uiScale.setSelected(this.uiScales.indexOf(this.getUIScale()));
+            if (!this.isTouch) {
+                this.uiScales = this.getUIScales();
+                this.uiScale.setItems(this.uiScales.map(scale => `${scale * 100}%`));
+                this.uiScale.setSelected(this.uiScales.indexOf(this.getUIScale()));
+            }
 
             const options = this.getOptions();
 
@@ -605,6 +624,11 @@ export class NCOptionWnd {
             this.titleStatusCp.setChecked(options.titleStatusCp);
             this.titleStatusHp.setChecked(options.titleStatusHp);
             this.titleStatusMp.setChecked(options.titleStatusMp);
+            this.chatTime.setChecked(options.chatTime);
+            this.whisperAlert.setChecked(options.whisperAlert);
+            this.buffAlert.setChecked(options.buffAlert);
+            this.damageText.setChecked(options.damageText);
+            this.lowHpAlert.setChecked(options.lowHpAlert);
             this.updateTitleStatusControls();
             this.lootType = options.partyLooting;
             this.partyLooting.setSelected(this.lootType);
@@ -626,6 +650,8 @@ export class NCOptionWnd {
                 combo.setSelected(selected);
             });
             this.selectTab(this.selectedTab);
+            // Touch layout sizes windows by their declared height. Options grow with their content.
+            if (this.isTouch) this.element.style.height = this.element.offsetHeight + "px";
             this.layer.activate(this.element);
         } else if (this.element.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
     }
@@ -655,7 +681,7 @@ export class NCOptionWnd {
 
         const chord = getWindowKeyChord(event);
 
-        if (event.metaKey || !isWindowKeyChord(chord)) {
+        if (event.metaKey || !isWindowKeyChord(chord) || /^(Alt\+)?(Shift\+)?(Digit\d|Minus|Equal)$/.test(chord)) {
             this.layer.renderText(this.bindingStatus, /^F\d+$/.test(event.code) ? "Function keys are reserved for shortcuts." : "That key combination is reserved.", NWindowStyle.VALUE_COLOR);
             return true;
         }
@@ -674,7 +700,7 @@ export class NCOptionWnd {
     public cancelKeyCapture() {
         this.captureAction = null;
         this.updateKeyBindings();
-        this.layer.renderText(this.bindingStatus, "F1–F12 are reserved for shortcuts.", NWindowStyle.VALUE_COLOR);
+        this.layer.renderText(this.bindingStatus, "F1–F12, 1–= and Alt+1–= are reserved for shortcuts.", NWindowStyle.VALUE_COLOR);
     }
 
     protected startKeyCapture(id: WindowAction_T) {
@@ -830,14 +856,14 @@ export class NCOptionWnd {
         this.onApplyGamma(gamma === GAMMA_STEPS.length ? 0 : GAMMA_STEPS[gamma]);
         this.onApplyFogPreset(5 - this.terrainRange.getSelected());
         this.onApplyPawnRange(PAWN_RANGES[this.pawnRange.getSelected()]);
-        this.onApplyUIScale(this.uiScales[this.uiScale.getSelected()]);
+        if (!this.isTouch) this.onApplyUIScale(this.uiScales[this.uiScale.getSelected()]);
         this.updatePartyLootControl();
         if (!this.lootEnabled) {
             this.lootType = this.getOptions().partyLooting;
             this.partyLooting.setSelected(this.lootType);
         }
         this.onApplyAudio({ ...Object.fromEntries(this.audioKeys.map((key, index) => [key, this.audioGains[this.audioCombos[index].getSelected()]])), backgroundAudio: this.backgroundAudioModes[this.backgroundAudio.getSelected()], enhancedAudio: this.enhancedAudio.getChecked() } as AudioConfig_T);
-        this.onApply({ renderActorLimitOpt: 6 - this.pawnLimit.getSelected(), antiAliasing: this.antiAliasingLevels[this.antiAliasing.getSelected()], postProcessType: this.shader.getSelected(), textureDetail: this.textureDetail.getSelected(), useTrilinear: this.useTrilinear.getChecked(), renderDeco: this.groundDetail.getSelected() > 0, extendedGroundDetail: this.groundDetail.getSelected() === 2, pawnShadow: this.shadowDistance.getSelected() > 0, extendedShadows: this.shadowDistance.getSelected() === 2, sortTransparent: this.sortTransparent.getChecked(), staticMeshLod: this.staticMeshLod.getChecked(), ambientOcclusion: AMBIENT_OCCLUSION_MODES[this.ambientOcclusion.getSelected()], lightShafts: this.lightShafts.getChecked(), enhancedFog: this.enhancedFog.getChecked(), skillEffectLighting: this.skillEffectLightingModes[this.skillEffectLighting.getSelected()], ...Object.fromEntries(this.nameKeys.map((key, index) => [key, this.nameChecks[index].getChecked()])), autoTrackingPawn: this.autoTrackingPawn.getChecked(), useColorCursor: this.useColorCursor.getChecked(), arrowMode: this.arrowMode.getChecked(), showZoneTitle: this.showZoneTitle.getChecked(), enterChatting: this.enterChatting.getChecked(), oldChatting: this.oldChatting.getChecked(), transparencyMode: this.transparencyMode.getChecked(), systemMsgWnd: this.systemMsgWnd.getChecked(), systemMsgWndDamage: this.systemMsgWndDamage.getChecked(), systemMsgWndExpendableItem: this.systemMsgWndExpendableItem.getChecked(), partyLooting: this.lootType, invertMouseWheel: this.invertMouseWheel.getChecked(), forceAttackKey: this.modifierKeys[this.forceAttackKey.getSelected()], fixedAttackKey: this.modifierKeys[this.fixedAttackKey.getSelected()], corpseSelectKey: this.modifierKeys[this.corpseSelectKey.getSelected()], windowKeyBindings: { ...this.windowKeyBindings }, titleStatus: this.titleStatus.getChecked(), titleStatusCp: this.titleStatusCp.getChecked(), titleStatusHp: this.titleStatusHp.getChecked(), titleStatusMp: this.titleStatusMp.getChecked() } as GameOptions_T);
+        this.onApply({ renderActorLimitOpt: 6 - this.pawnLimit.getSelected(), antiAliasing: this.antiAliasingLevels[this.antiAliasing.getSelected()], postProcessType: this.shader.getSelected(), textureDetail: this.textureDetail.getSelected(), useTrilinear: this.useTrilinear.getChecked(), renderDeco: this.groundDetail.getSelected() > 0, extendedGroundDetail: this.groundDetail.getSelected() === 2, pawnShadow: this.shadowDistance.getSelected() > 0, extendedShadows: this.shadowDistance.getSelected() === 2, sortTransparent: this.sortTransparent.getChecked(), staticMeshLod: this.staticMeshLod.getChecked(), ambientOcclusion: AMBIENT_OCCLUSION_MODES[this.ambientOcclusion.getSelected()], lightShafts: this.lightShafts.getChecked(), enhancedFog: this.enhancedFog.getChecked(), skillEffectLighting: this.skillEffectLightingModes[this.skillEffectLighting.getSelected()], ...Object.fromEntries(this.nameKeys.map((key, index) => [key, this.nameChecks[index].getChecked()])), autoTrackingPawn: this.autoTrackingPawn.getChecked(), useColorCursor: this.useColorCursor.getChecked(), arrowMode: this.arrowMode.getChecked(), showZoneTitle: this.showZoneTitle.getChecked(), enterChatting: this.enterChatting.getChecked(), oldChatting: this.oldChatting.getChecked(), transparencyMode: this.transparencyMode.getChecked(), systemMsgWnd: this.systemMsgWnd.getChecked(), systemMsgWndDamage: this.systemMsgWndDamage.getChecked(), systemMsgWndExpendableItem: this.systemMsgWndExpendableItem.getChecked(), partyLooting: this.lootType, invertMouseWheel: this.invertMouseWheel.getChecked(), forceAttackKey: this.modifierKeys[this.forceAttackKey.getSelected()], fixedAttackKey: this.modifierKeys[this.fixedAttackKey.getSelected()], corpseSelectKey: this.modifierKeys[this.corpseSelectKey.getSelected()], windowKeyBindings: { ...this.windowKeyBindings }, titleStatus: this.titleStatus.getChecked(), titleStatusCp: this.titleStatusCp.getChecked(), titleStatusHp: this.titleStatusHp.getChecked(), titleStatusMp: this.titleStatusMp.getChecked(), chatTime: this.chatTime.getChecked(), whisperAlert: this.whisperAlert.getChecked(), buffAlert: this.buffAlert.getChecked(), damageText: this.damageText.getChecked(), lowHpAlert: this.lowHpAlert.getChecked() } as GameOptions_T);
     }
 }
 
