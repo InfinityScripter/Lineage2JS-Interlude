@@ -1,5 +1,5 @@
 import { preferences, useRussian } from "../preferences";
-import { weaponModel, bladeStyle, type BladeKind_T, type BladeStyle_T } from "../objects/weapon-model";
+import { weaponModel, bladeStyle, hasBlades, type BladeKind_T, type BladeStyle_T } from "../objects/weapon-model";
 import type NDomLayer from "./ndom";
 
 function drawBlade(canvas: HTMLCanvasElement, kind: BladeKind_T, style: BladeStyle_T) {
@@ -45,6 +45,7 @@ export default class NCWeaponLook {
         protected readonly apply: (kind: BladeKind_T) => void) {
         const button = this.button;
         button.type = "button";
+        button.hidden = !hasBlades;
         button.className = "ndom-absolute ndom-look-toggle";
         button.textContent = this.ru ? "Облик" : "Look";
         button.title = this.ru ? "Облик оружия" : "Weapon appearance";

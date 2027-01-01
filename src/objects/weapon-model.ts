@@ -5,8 +5,10 @@ import { blades as lindvior } from "./lindvior-geometry";
 
 export type BladeKind_T = keyof typeof antharas;
 export type BladeStyle_T = "antharas" | "lindvior";
+export const hasBlades = !!(antharas.dagger.vertices as string); // the public copy of the sources has no meshes
 
 export function bladeStyle(kind: BladeKind_T): BladeStyle_T | null {
+    if (!hasBlades) return null;
     const saved = preferences.getItem("appearance:" + kind);
     return saved === "antharas" || saved === "lindvior" ? saved : null;
 }
