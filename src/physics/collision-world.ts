@@ -786,14 +786,7 @@ export class CollisionWorld {
             const otherPrimitive = (other as any).getCollisionPrimitive ? (other as any).getCollisionPrimitive() as CollisionPrimitive_T : this.getPhysicsVolumePrimitive(other);
             if (!primitive || !otherPrimitive) throw new Error(`Overlap pair '${source.scriptClassId}'/'${target.scriptClassId}' has no analytical primitive.`);
 
-            otherPrimitive.bounds.getCenter(tmpOverlapCenter);
-            otherPrimitive.bounds.getSize(tmpOverlapExtent).multiplyScalar(0.5);
-            if (position) {
-                tmpOverlapOffset.fromArray(actualLocation).sub(position);
-                if (primitiveActor === source) tmpOverlapCenter.add(tmpOverlapOffset);
-                else tmpOverlapCenter.sub(tmpOverlapOffset);
-            }
-            return !!pointPrimitive(primitive, tmpOverlapCenter, tmpOverlapExtent);
+            return overlapsBounds(primitive, otherPrimitive.bounds, actualLocation, position, primitiveActor === source);
         }
 
         const dz = location.z - otherLocation[2], totalHeight = height + (getTraceProperty(target, "CollisionHeight") as number);
@@ -856,6 +849,7 @@ export class CollisionWorld {
             tmpEncroachmentBounds.copy(primitive.bounds).translate(tmpEncroachmentCenter);
         }
 
+        const projector = primitive.kind === "projector" && vm && isActorClass(source, "Projector", vm);
         for (const entry of this.getOverlapEntries(tmpEncroachmentBounds)) {
             if (!entry.active || entry.primitive.kind === "terrain") continue;
             if (!entry.dynamic && !tmpEncroachmentBounds.intersectsBox(entry.bounds)) continue;
@@ -868,6 +862,11 @@ export class CollisionWorld {
                 for (let i = 0; i < candidates.length; i++) {
                     const record = records[candidates[i]];
                     if (!tmpEncroachmentBounds.intersectsBox(record.primitive.bounds)) continue;
+
+                    // A plain StaticMeshActor uses the record's exact primitive. Reject misses
+                    // before allocating its script state, but keep normal initialization for subclasses.
+                    if (projector && !record.object && record.actor.scriptClassId === "engine.StaticMeshActor" &&
+                        !overlapsBounds(primitive, record.primitive.bounds, getTraceProperty(source, "Location"), location, true)) continue;
 
                     const target = record.object || (vm ? (actor as CollidingMesh).getCollisionActor(record.firstTriangle) : record.actor),
                         targetProfile = record.object ? record.object.getCollisionProfile() : record.actor.collision;
@@ -1712,6 +1711,17 @@ function isEncroacher(actor: ScriptHost_T, vm: UnScriptVM): boolean {
     if (getTraceProperty(actor, "StaticMesh") && isActorClass(actor, "Mover", vm)) return true;
     const physics = getTraceProperty(actor, "Physics");
     return physics === EPhysics_T.PHYS_KarmaRagDoll || physics === EPhysics_T.PHYS_Karma && !isActorClass(actor, "KConstraint", vm);
+}
+
+function overlapsBounds(primitive: CollisionPrimitive_T, bounds: Box3, actualLocation: number[], position: Vector3, sourceIsPrimitive: boolean): boolean {
+    bounds.getCenter(tmpOverlapCenter);
+    bounds.getSize(tmpOverlapExtent).multiplyScalar(0.5);
+    if (position) {
+        tmpOverlapOffset.fromArray(actualLocation).sub(position);
+        if (sourceIsPrimitive) tmpOverlapCenter.add(tmpOverlapOffset);
+        else tmpOverlapCenter.sub(tmpOverlapOffset);
+    }
+    return !!pointPrimitive(primitive, tmpOverlapCenter, tmpOverlapExtent);
 }
 
 function isJoinedTo(actor: ScriptHost_T, other: ScriptHost_T): boolean {
