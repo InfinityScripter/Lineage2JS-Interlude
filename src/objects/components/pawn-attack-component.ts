@@ -27,6 +27,11 @@ const tmpArrowWorld = new Matrix4();
 const tmpArrowRelative = new Matrix4();
 const tmpArrowRotation = new Rotator();
 
+function pruneDetachedEffects(effects: Object3D[]): void {
+    for (let i = effects.length - 1; i >= 0; i--)
+        if (!effects[i].parent) effects.splice(i, 1);
+}
+
 export type PawnAttack_T = {
     label: string;
     animation: string;
@@ -101,8 +106,6 @@ export class PawnAttackComponent extends ObjectComponent<BaseActor> {
             if (index >= 0) this.attackEffects.splice(index, 1);
         }));
         this.transientSkillEffects = new SkillVisualEffect(new SkillEffectHost(renderManager, (effect, owner) => {
-            for (let i = this.transientEffects.length - 1; i >= 0; i--)
-                if (!this.transientEffects[i].parent) this.transientEffects.splice(i, 1);
             this.transientEffects.push(effect as any);
             renderManager.addTransientEffect(effect as any, owner as any, undefined, true);
         }, effect => renderManager.removeTransientEffect(effect as any)));
@@ -236,6 +239,8 @@ export class PawnAttackComponent extends ObjectComponent<BaseActor> {
         this.lastTime = currentTime;
         this.skillEffects.update(currentTime);
         this.transientSkillEffects.update(currentTime);
+        pruneDetachedEffects(this.attackEffects);
+        pruneDetachedEffects(this.transientEffects);
 
         if (!this.isActive) return;
 
@@ -878,9 +883,6 @@ export class PawnAttackComponent extends ObjectComponent<BaseActor> {
     }
 
     protected addAttackEffect(effect: Object3D, owner: Object3D & IObject = this.getParent()): void {
-        for (let i = this.attackEffects.length - 1; i >= 0; i--)
-            if (!this.attackEffects[i].parent) this.attackEffects.splice(i, 1);
-
         this.attackEffects.push(effect);
         this.renderManager.addTransientEffect(effect, owner, undefined, true);
     }

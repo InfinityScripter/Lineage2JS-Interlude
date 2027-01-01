@@ -1,9 +1,9 @@
-import { preferences } from "../preferences";
+import { preferences, useRussian } from "../preferences";
 import { ActionType_T } from "../network/command-parser";
 import type NDomLayer from "../nwindow/ndom";
 import NWindowStyle from "../nwindow/nwindow-style";
 import type { TouchTracker_T } from "./touch-input";
-import { getSafeInsets } from "./touch-mode";
+import { getSafeInsets, type SafeInsets_T } from "./touch-mode";
 
 const OPTIONS = "option:TouchHud";
 const TEX_OUTLINE = "L2UI_CH3.Etc.menu_outline";
@@ -14,6 +14,7 @@ const TEX_CHAT = "L2UI_CH3.ChatWnd.Chatting_Option1";
 const HOLD_TIME = 350;
 const REPEAT_TIME = 500;
 const STICK_RADIUS = 46;
+const STICK_EDGE = 52; // visible radius of the outer ring
 const LOCK_DISTANCE = 112; // the auto-run mark above the stick
 const LOCK_ANGLE = Math.PI / 6;
 const STICK_CENTER = 92;
@@ -21,17 +22,18 @@ const STICK_DEAD_ZONE = 9;
 const ARC_WIDTH = 286;
 const ICON_SIZE = 34; // outline of a 32 px game icon
 
+export const TOUCH_SHORTCUT_SIZE = 190;
 export const TOUCH_SLOT_SCALE = 1.375; // 32 px icon -> 44 CSS px
 export const TOUCH_PIVOT = 50; // centre of the attack button from the screen corner, CSS pixels
 
-const defaults = { size: 1, opacity: 0.9, isMirrored: false, cameraSpeed: 0.6, isCameraAssisted: true, hasVibration: true, offsets: {} as Record<string, [number, number]> }; // offsets: buttons moved by the player, CSS pixels
+const defaults = { size: 1, opacity: 0.9, isMirrored: false, cameraSpeed: 0.6, isCameraAssisted: true, hasVibration: true, allowAutoRun: true, offsets: {} as Record<string, [number, number]> }; // offsets: buttons moved by the player, CSS pixels
 
 export type TouchOptions_T = typeof defaults;
 
 export const touchRanges = [
-    { key: "size", label: "Button size", step: 0.1, min: 0.7, max: 1.4 },
-    { key: "opacity", label: "Opacity", step: 0.1, min: 0.3, max: 1 },
-    { key: "cameraSpeed", label: "Camera speed", step: 0.1, min: 0.2, max: 2 }
+    { key: "size", label: "Button size", ruLabel: "Размер кнопок", step: 0.1, min: 0.7, max: 1.4 },
+    { key: "opacity", label: "Opacity", ruLabel: "Непрозрачность", step: 0.1, min: 0.3, max: 1 },
+    { key: "cameraSpeed", label: "Camera speed", ruLabel: "Скорость камеры", step: 0.1, min: 0.2, max: 2 }
 ] as const;
 
 function readOptions(): TouchOptions_T {
@@ -47,7 +49,7 @@ function readOptions(): TouchOptions_T {
         const value = saved[key];
         if (typeof value === "number" && value >= min && value <= max) options[key] = value;
     }
-    for (const key of ["isMirrored", "isCameraAssisted", "hasVibration"] as const)
+    for (const key of ["isMirrored", "isCameraAssisted", "hasVibration", "allowAutoRun"] as const)
         if (typeof saved[key] === "boolean") options[key] = saved[key];
     if (saved.offsets && typeof saved.offsets === "object" && !Array.isArray(saved.offsets))
         options.offsets = Object.fromEntries(Object.entries(saved.offsets).filter(([, pair]) =>
@@ -92,7 +94,7 @@ export class TouchHud { // Only what a finger cannot do with the original window
     protected readonly heldModifiers = new Map<"ctrl" | "shift", boolean>(); // held by a finger -> served an action
     protected wakeLock: WakeLockSentinel = null;
     protected isAutoRunning = false;
-    protected isEditingLayout = false;
+    protected savedOffsets: TouchOptions_T["offsets"] = null;
     protected readonly buttons = new Map<HTMLElement, Button_T>();
 
     public constructor(protected readonly layer: NDomLayer, protected readonly host: TouchHudHost_T) {
@@ -100,6 +102,7 @@ export class TouchHud { // Only what a finger cannot do with the original window
         this.element.hidden = true;
         this.zone.className = "touch-stick-zone";
         this.stick.className = "touch-stick";
+        this.stick.style.setProperty("--touch-stick-edge", `${STICK_EDGE}px`);
         this.knob.className = "touch-knob";
         this.stick.appendChild(this.knob);
         this.lock.className = "touch-lock";
@@ -155,7 +158,7 @@ export class TouchHud { // Only what a finger cannot do with the original window
         this.addButton({ id: "target", angle: 18.1, radius: 212, size: 40, icon: icon(ActionType_T.targetnext), press: action(ActionType_T.targetnext) });
         this.addButton({ id: "pickup", angle: 30.6, radius: 212, size: 40, icon: icon(ActionType_T.Pickup), press: action(ActionType_T.Pickup), isRepeated: true });
         this.addButton({ id: "sit", angle: 45, radius: 212, size: 40, icon: icon(ActionType_T.sitstand), press: action(ActionType_T.sitstand) });
-        this.addButton({ id: "chat", angle: NaN, radius: 0, size: 36, label: "Chat", press: () => this.host.toggleChat() });
+        this.addButton({ id: "chat", angle: NaN, radius: 0, size: 36, label: useRussian() ? "Чат" : "Chat", press: () => this.host.toggleChat() });
         this.addButton({ id: "options", angle: NaN, radius: 0, size: 32, path: PATH_OPTIONS, press: () => this.host.openOptions() });
         if (document.fullscreenEnabled) this.addButton({ id: "fullscreen", angle: NaN, radius: 0, size: 32, path: PATH_FULLSCREEN, press: () => void this.toggleFullscreen() });
         this.place();
@@ -170,21 +173,36 @@ export class TouchHud { // Only what a finger cannot do with the original window
 
     public setOptions(options: Partial<TouchOptions_T>) {
         Object.assign(this.options, options);
-        preferences.setItem(OPTIONS, JSON.stringify(this.options));
+        if (options.allowAutoRun === false) this.stopAutoRun();
+        if (!this.isEditing()) preferences.setItem(OPTIONS, JSON.stringify(this.options));
         this.place();
     }
 
-    public getArcWidth() { return getSafeInsets()[this.options.isMirrored ? "left" : "right"] + ARC_WIDTH * this.options.size; }
-    public getStickWidth() { return getSafeInsets()[this.options.isMirrored ? "right" : "left"] + STICK_CENTER * 2 * this.options.size; }
+    public getSize(insets: SafeInsets_T) {
+        return Math.min(this.options.size, (innerWidth - insets.left - insets.right) / ARC_WIDTH,
+            (innerHeight - insets.top - insets.bottom / 2) / (TOUCH_SHORTCUT_SIZE * TOUCH_SLOT_SCALE));
+    }
+
+    public getArcWidth() {
+        const insets = getSafeInsets();
+        return insets[this.options.isMirrored ? "left" : "right"] + ARC_WIDTH * this.getSize(insets);
+    }
+
+    public getStickWidth() {
+        const insets = getSafeInsets();
+        return insets[this.options.isMirrored ? "right" : "left"] + STICK_CENTER * 2 * this.getSize(insets);
+    }
 
     public place() {
-        const insets = getSafeInsets(), { size, isMirrored, opacity } = this.options;
+        const insets = getSafeInsets(), size = this.getSize(insets), { isMirrored, opacity } = this.options;
         const side = isMirrored ? "left" : "right", other = isMirrored ? "right" : "left";
 
         this.element.style.setProperty("--touch-opacity", String(opacity));
         this.zone.style[side] = "auto";
         this.zone.style[other] = "0";
-        this.moveStick(null, null);
+        this.lock.hidden = !this.options.allowAutoRun;
+        this.moveStick(null, this.isAutoRunning ? [0, -STICK_RADIUS] : null);
+        this.stick.classList.toggle("is-running", this.isAutoRunning);
 
         for (const [element, button] of this.buttons) {
             if (isNaN(button.angle)) continue;
@@ -215,16 +233,42 @@ export class TouchHud { // Only what a finger cannot do with the original window
         await (screen.orientation as any).lock?.("landscape").catch(() => { }); // desktop browsers and tablets may refuse, the game works either way
     }
 
-    public getOffset(id: string): [number, number] {
+    public getOffset(id: string, insets?: SafeInsets_T): [number, number] {
         const offset = this.options.offsets[id];
-        return offset && Math.abs(offset[0]) < innerWidth && Math.abs(offset[1]) < innerHeight ? offset : [0, 0];
+        if (!offset || Math.abs(offset[0]) >= innerWidth || Math.abs(offset[1]) >= innerHeight) return [0, 0];
+        return this.clampOffset(id, offset, insets);
     }
 
-    public isEditing() { return this.isEditingLayout; }
-    public setEditing(isEditing: boolean) {
+    private clampOffset(id: string, offset: [number, number], insets?: SafeInsets_T): [number, number] {
+        if (id !== "stick" && id !== "slots") return offset;
+
+        // The stick moves by its centre, the scaled shortcut bar by its bottom corner.
+        // Constrain the visible layout, keeping the original offsets for a larger screen.
+        insets ??= getSafeInsets();
+        const size = this.getSize(insets);
+        const min = id === "stick" ? (STICK_EDGE - STICK_CENTER) * size : 0;
+        const extent = (id === "stick" ? STICK_CENTER + STICK_EDGE : TOUCH_SHORTCUT_SIZE * TOUCH_SLOT_SCALE) * size;
+        return [
+            Math.max(min, Math.min(offset[0], innerWidth - insets.left - insets.right - extent)),
+            Math.max(min, Math.min(offset[1], innerHeight - insets.top - insets.bottom / 2 - extent))
+        ];
+    }
+
+    public isEditing() { return this.savedOffsets !== null; }
+    public editLayout(action: "start" | "cancel" | "save") {
+        const starting = action === "start";
+        if (this.isEditing() === starting) return;
+
         this.stop();
-        this.isEditingLayout = isEditing;
-        document.documentElement.classList.toggle("touch-editing", isEditing);
+        if (starting) {
+            this.savedOffsets = { ...this.options.offsets };
+        } else {
+            if (action === "cancel") this.options.offsets = this.savedOffsets;
+            else preferences.setItem(OPTIONS, JSON.stringify(this.options));
+            this.savedOffsets = null;
+            this.host.place();
+        }
+        document.documentElement.classList.toggle("touch-editing", this.isEditing());
     }
 
     public placeRadar(left: number, top: number, width: number, height: number) { Object.assign(this.radar.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` }); }
@@ -242,23 +286,30 @@ export class TouchHud { // Only what a finger cannot do with the original window
     }
 
     protected startEdit(target: Element, startX: number, startY: number): TouchTracker_T {
-        const button = this.buttons.get(target.closest<HTMLElement>(".touch-button")), id = button ? button.id : target.closest(".ndom-touch-press") ? "slots" : target === this.zone ? "stick" : null;
+        const button = this.buttons.get(target.closest<HTMLElement>(".touch-button")), id = button ? button.id : target.closest(".ndom-touch-press") ? "slots" : target === this.zone || target === this.stick ? "stick" : null;
 
         if (!id) return { move: () => { }, end: () => { } };
 
-        const [fromX, fromY] = this.getOffset(id), sign = this.options.isMirrored === (id !== "stick") ? 1 : -1;
+        const original = this.options.offsets[id];
+        const insets = getSafeInsets();
+        const [fromX, fromY] = this.getOffset(id, insets), sign = this.options.isMirrored === (id !== "stick") ? 1 : -1;
 
         return {
             move: (x, y) => {
-                this.options.offsets[id] = [Math.round(fromX + (x - startX) * sign), Math.round(fromY + startY - y)];
+                this.options.offsets[id] = this.clampOffset(id, [Math.round(fromX + (x - startX) * sign), Math.round(fromY + startY - y)], insets);
                 this.host.place();
             },
-            end: () => this.setOptions({})
+            end: (_x, _y, cancelled) => {
+                if (!cancelled) return;
+                if (original) this.options.offsets[id] = original;
+                else delete this.options.offsets[id];
+                this.host.place();
+            }
         };
     }
 
     public start(target: Element, x: number, y: number, started: number): TouchTracker_T {
-        if (this.isEditingLayout) return this.startEdit(target, x, y);
+        if (this.isEditing()) return this.startEdit(target, x, y);
 
         const element = target.closest<HTMLElement>(".touch-button"), button = this.buttons.get(element);
 
@@ -327,7 +378,7 @@ export class TouchHud { // Only what a finger cannot do with the original window
     }
 
     protected startStick(startX: number, startY: number): TouchTracker_T {
-        const wasRunning = this.isAutoRunning;
+        const wasRunning = this.isAutoRunning, lockDistance = LOCK_DISTANCE * this.getSize(getSafeInsets()) - 24;
         let isMoving = false, isLocked = false;
 
         this.stopAutoRun();
@@ -339,14 +390,14 @@ export class TouchHud { // Only what a finger cannot do with the original window
                 if (!isMoving && length <= STICK_DEAD_ZONE) return;
 
                 isMoving = true;
-                isLocked = length > LOCK_DISTANCE * this.options.size - 24 && Math.abs(angle) < LOCK_ANGLE;
+                isLocked = this.options.allowAutoRun && length > lockDistance && Math.abs(angle) < LOCK_ANGLE;
                 if (isLocked && !wasLocked) this.vibrate();
                 this.moveStick([startX, startY], [dx, dy]);
                 this.stick.classList.toggle("is-running", isLocked);
                 this.host.setJoystick(length <= STICK_DEAD_ZONE ? null : isLocked ? 0 : Math.round(angle / Math.PI * 32768));
             },
-            end: (_x, _y, isCancelled) => {
-                if (isLocked && !isCancelled) {
+            end: (x, y, isCancelled) => {
+                if (isLocked && this.options.allowAutoRun && !isCancelled) {
                     this.isAutoRunning = true;
                     this.moveStick(null, [0, -STICK_RADIUS]);
                     this.stick.classList.add("is-running");
@@ -354,17 +405,17 @@ export class TouchHud { // Only what a finger cannot do with the original window
                 }
                 this.moveStick(null, null);
                 if (isMoving) this.host.setJoystick(null);
-                else if (!isCancelled && !wasRunning) this.host.tapWorld(startX, startY);
+                else if (!isCancelled && !wasRunning && Math.hypot(x - startX, y - startY) <= STICK_DEAD_ZONE) this.host.tapWorld(startX, startY);
             }
         };
     }
 
     protected moveStick(center: [number, number], offset: [number, number]) {
-        const insets = getSafeInsets(), { size, isMirrored } = this.options, rest = STICK_CENTER * size;
-        const [moveX, moveY] = this.getOffset("stick");
+        const insets = getSafeInsets(), size = this.getSize(insets), { isMirrored } = this.options, rest = STICK_CENTER * size;
+        const [moveX, moveY] = this.getOffset("stick", insets);
         const [x, y] = center ?? [
-            positioned(isMirrored ? innerWidth - insets.right - rest : insets.left + rest, isMirrored ? -moveX : moveX, innerWidth),
-            positioned(innerHeight - insets.bottom / 2 - rest, -moveY, innerHeight)
+            isMirrored ? innerWidth - insets.right - rest - moveX : insets.left + rest + moveX,
+            innerHeight - insets.bottom / 2 - rest - moveY
         ];
         const [dx, dy] = offset ?? [0, 0], length = Math.max(1, Math.hypot(dx, dy) / (STICK_RADIUS * size));
 

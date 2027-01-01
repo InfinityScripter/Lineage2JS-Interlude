@@ -5,7 +5,7 @@ import { FontType_T } from "./nwindow-canvas";
 import { SKIN_SLOTS } from "./skin-textures";
 import NWindowStyle from "./nwindow-style";
 import { createTouchService } from "./touch-service-page";
-import { hasTouchLayout, isHovered } from "../touch/touch-mode";
+import { isHovered } from "../touch/touch-mode";
 
 const TEXT_COLOR = NWindowStyle.DEFAULT_COLOR;
 const LINK_COLOR = NWindowStyle.HTML_LINK_COLOR;
@@ -639,17 +639,19 @@ export class NCHtmlViewer { // NCHtmlViewer (vtable 0x101a8a18) on NCScrollWnd: 
         const serial = ++this.loadSerial;
         const tokens = tokenizeHtml(this.resolveNames(html));
 
-        // Phone controls use CSS. Waiting for the classic button textures can leave the window blank on entry.
+        // Service controls use CSS. Waiting for classic textures can leave the window blank on entry.
         this.servicePage?.remove();
-        this.servicePage = hasTouchLayout() ? createTouchService(this.element.parentElement, tokens,
-            action => this.dispatch(action), async () => {
+        const current = () => serial === this.loadSerial && this.servicePage && !this.element.parentElement.hidden;
+        this.servicePage = createTouchService(this.element.parentElement, tokens,
+            action => { if (current()) this.dispatch(action); }, async () => {
+                if (!current()) return;
                 this.cancelPendingAction?.();
                 await this.loadControlTextures(tokens);
                 if (serial !== this.loadSerial || !this.servicePage) return;
                 this.servicePage.remove();
                 this.servicePage = null;
                 this.build(tokens);
-            }, () => this.onHide?.(), this.bindBoardButton?.bind(this)) : null;
+            }, () => { if (current()) this.onHide?.(); }, this.bindBoardButton?.bind(this));
         if (!this.servicePage) {
             await this.loadControlTextures(tokens);
             if (serial !== this.loadSerial) return;

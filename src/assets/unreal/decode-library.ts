@@ -1,5 +1,5 @@
 import type { IStaticMeshActorDecodeInfo } from "./static-mesh/un-static-mesh-actor";
-import type { StaticMeshBatchManifest_T } from "./static-mesh-batch";
+import type { CollisionTriangleIndex_T, StaticMeshBatchManifest_T } from "./static-mesh-batch";
 import type { BSPBrushPolygonDecodeInfo_T, IBSPNodeDecodeInfo_T } from "./bsp/un-bsp-node";
 import type { IBoxDecodeInfo } from "./un-box";
 import type { IBSPLeafDecodeInfo_T } from "./un-leaf";
@@ -91,6 +91,7 @@ export type IBaseMeshObjectDecodeInfo = IBaseObjectDecodeInfo & {
 };
 
 export type IGeometryDecodeInfo = {
+    crowdLod?: IGeometryDecodeInfo;
     attributes: {
         positions?: Float32Array;
         normals?: Float32Array;
@@ -108,6 +109,7 @@ export type IGeometryDecodeInfo = {
     };
     indices?: IndexLikeArray;
     colliderIndices?: Uint32Array;
+    collisionIndex?: CollisionTriangleIndex_T;
     staticMeshCollision?: IStaticMeshCollisionDecodeInfo;
     groups?: ArrGeometryGroup[],
     bounds?: IBoundsDecodeInfo

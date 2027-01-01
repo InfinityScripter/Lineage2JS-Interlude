@@ -1,12 +1,15 @@
 import type NDomLayer from "./ndom";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import NCMinimizedWnd from "./nc-minimized-wnd";
+import NCMapSearch, { placeButton } from "./nc-map-search";
+import type { NamedPlace_T } from "./map-places";
 import NCTooltip from "./nc-tooltip";
 import { FontType_T } from "./nwindow-canvas";
 import type { QuestLocation_T } from "./nc-quest-wnd";
 import { SKIN_SLOTS } from "./skin-textures";
 import SysString_T from "./sys-string";
-import type { CursedWeapon_T } from "../network/game-packets";
+import { useRussian } from "../preferences";
+import type { CursedWeapon_T, Location_T } from "../network/game-packets";
 import NWindowStyle from "./nwindow-style";
 
 const markerHeadingOffset = Math.PI * 0.5;
@@ -71,8 +74,13 @@ export class NCMapWnd {
     public readonly element: HTMLDivElement;
     public onShow: () => void = null;
     public onAtlas: () => void = null;
+    public onReturn: (place: Location_T | null) => void = null;
+    public getDestination: () => NamedPlace_T | null = null;
+    public onDestination: (place: NamedPlace_T | null) => void = null;
+    public readonly search: NCMapSearch;
     public onGuide: () => void = null;
     protected readonly layer: NDomLayer;
+    protected readonly ru = useRussian();
     protected readonly minimized: NCMinimizedWnd;
     protected readonly viewport: HTMLDivElement;
     protected readonly map: HTMLDivElement;
@@ -105,6 +113,16 @@ export class NCMapWnd {
     protected partyTooltipIndex = -1;
     protected partyTimer = 0;
     protected readonly marker: HTMLDivElement;
+    protected readonly deathMarker: HTMLDivElement;
+    protected readonly deathButton: HTMLDivElement;
+    protected readonly clearDeathButton: HTMLDivElement;
+    protected deathLocation: Location_T = null;
+    protected readonly placeMarker: HTMLDivElement;
+    protected readonly directions: HTMLDivElement;
+    protected readonly destinationName: HTMLSpanElement;
+    protected readonly distanceLabel: HTMLSpanElement;
+    protected destination: NamedPlace_T = null;
+    protected distance = -1;
     protected readonly questMarker: HTMLDivElement;
     protected questLocation: QuestLocation_T = null;
     protected questCaption: HTMLDivElement = null;
@@ -116,17 +134,18 @@ export class NCMapWnd {
     protected positionY = 0;
 
     public constructor(layer: NDomLayer) {
+        const ru = this.ru;
         this.layer = layer;
         this.element = layer.createWindow(0, 0, 334, 383);
         this.element.hidden = true;
         this.element.tabIndex = -1;
         this.minimized = new NCMinimizedWnd(layer, this.element, () => this.setVisible(true), TEX_FOLDED, SysString_T.MapAltM, false);
         layer.tile(this.element, 0, 20, 334, 363, 0, 0, 334, 363, TEX_BACK);
-        NCFrameCtrl.createDOM(layer, this.element, 334, layer.getManager().getSysString(SysString_T.Map), true, () => this.setVisible(false), null, () => this.minimize()); // NWindow 0x10062182: minimap window title
+        NCFrameCtrl.createDOM(layer, this.element, 334, ru ? "Карта" : layer.getManager().getSysString(SysString_T.Map), true, () => this.setVisible(false), null, () => this.minimize()); // NWindow 0x10062182: minimap window title
         this.viewport = layer.createWindow(3, 21, 328, 328, this.element);
         this.viewport.style.overflow = "hidden";
         this.viewport.tabIndex = 0;
-        this.viewport.setAttribute("aria-label", "World map. Use arrow keys or drag to pan.");
+        this.setMapLabel();
 
         // NCMinimapWnd bounds 0x1025cce0 / 0x1025cd28 exclude the tiles' padded right/bottom edges.
         const map = this.map = layer.createWindow(0, 0, 1804, 2624, this.viewport);
@@ -171,7 +190,7 @@ export class NCMapWnd {
         }
         this.returnButton = layer.button(this.viewport, 301, 301, 24, 24, TEX_ZOOM_OUT, TEX_ZOOM_OUT_DOWN, null, null, () => this.returnToWorld());
         this.returnButton.hidden = true;
-        this.returnButton.setAttribute("aria-label", "Return to world map");
+        this.returnButton.setAttribute("aria-label", ru ? "Вернуться к карте мира" : "Return to world map");
         this.returnButton.setAttribute("role", "button");
         this.returnButton.tabIndex = 0;
         this.returnButton.addEventListener("keydown", event => {
@@ -182,6 +201,13 @@ export class NCMapWnd {
             this.returnToWorld();
         });
         this.returnButton.addEventListener("mousedown", event => event.stopPropagation());
+        const deathLabel = ru ? "Место гибели" : "Last death";
+        this.deathMarker = layer.createWindow(0, 0, 20, 20, map);
+        this.deathMarker.setAttribute("aria-label", deathLabel);
+        Object.assign(this.deathMarker.style, {
+            pointerEvents: "none", borderRadius: "50%", boxShadow: "inset 0 0 0 1px #ffdb9c, 0 1px 3px #241305",
+            background: "linear-gradient(#fff4d8 0 0) center/3px 12px no-repeat, linear-gradient(#fff4d8 0 0) center/12px 3px no-repeat, #862421"
+        });
         this.marker = layer.tile(map, 0, 0, 32, 32, 0, 0, 32, 32, TEX_MARKER);
         this.questMarker = layer.tile(map, 0, 0, 32, 32, 0, 0, 32, 32, TEX_QUEST);
         for (let i = 0; i < 8; i++) {
@@ -205,51 +231,52 @@ export class NCMapWnd {
         this.clock = layer.text(this.element, "", NWindowStyle.DEFAULT_COLOR, FontType_T.LARGE, 32, 40);
         this.clockIcon.style.pointerEvents = this.clock.style.pointerEvents = "none";
 
-        const label = layer.getManager().getSysString(SysString_T.CurrentLocation);
-        const center = () => this.centerPosition();
-        const current = layer.button(this.element, 249, 355, 76, 23, TEX_BUTTON, TEX_BUTTON_DOWN, null, label, center);
+        const mapButton = (x: number, y: number, w: number, h: number, text: string, press: () => void, label = text) => {
+            const button = layer.button(this.element, x, y, w, h, TEX_BUTTON, TEX_BUTTON_DOWN, null, text, press, null, 76);
 
-        layer.button(this.element, 9, 355, 76, 23, TEX_BUTTON, TEX_BUTTON_DOWN, null, "Мобы", () => this.onAtlas?.());
+            button.classList.add("map-control");
+            button.tabIndex = 0;
+            button.setAttribute("role", "button");
+            button.setAttribute("aria-label", label);
+            button.addEventListener("keydown", event => {
+                if (event.repeat || event.key !== "Enter" && event.key !== " ") return;
 
-        layer.button(this.element, 252, 25, 76, 23, TEX_BUTTON, TEX_BUTTON_DOWN, null, layer.getManager().getSysString(SysString_T.WorldInfo), () => this.onGuide?.());
+                event.preventDefault();
+                layer.getManager().playButtonSound(true);
+                press();
+            });
+            return button;
+        };
 
-        const partyLabel = layer.getManager().getSysString(SysString_T.PartyMember);
-        const party = layer.button(this.element, 89, 355, 76, 23, TEX_BUTTON, TEX_BUTTON_DOWN, null, partyLabel, () => this.cyclePartyMember());
+        this.deathButton = mapButton(112, 31, 96, 28, deathLabel, () => this.centerDeath());
+        const clearLabel = ru ? "Снять метку гибели" : "Clear death marker";
+        this.clearDeathButton = mapButton(214, 31, 31, 28, "×", () => this.setDeathLocation(null), clearLabel);
+        this.clearDeathButton.title = clearLabel;
+        this.setDeathLocation(null);
 
-        party.tabIndex = 0;
-        party.setAttribute("role", "button");
-        party.setAttribute("aria-label", partyLabel);
-        party.addEventListener("keydown", event => {
-            if (event.repeat || event.key !== "Enter" && event.key !== " ") return;
-
-            event.preventDefault();
-            layer.getManager().playButtonSound(true);
-            this.cyclePartyMember();
+        mapButton(249, 355, 76, 23, ru ? "Где я" : layer.getManager().getSysString(SysString_T.CurrentLocation), () => this.centerPosition());
+        mapButton(9, 355, 76, 23, ru ? "Мобы" : "Mobs", () => this.onAtlas?.());
+        mapButton(252, 31, 76, 23, ru ? "Справка" : layer.getManager().getSysString(SysString_T.WorldInfo), () => this.onGuide?.());
+        mapButton(89, 355, 76, 23, ru ? "Группа" : layer.getManager().getSysString(SysString_T.PartyMember), () => this.cyclePartyMember());
+        mapButton(169, 355, 76, 23, ru ? "Задание" : layer.getManager().getSysString(SysString_T.TargetLocation), () => this.centerQuestLocation());
+        this.placeMarker = layer.createWindow(0, 0, 16, 16, map);
+        this.placeMarker.classList.add("map-place-pin");
+        this.directions = layer.createWindow(0, 0, 289, 37, this.element);
+        this.directions.classList.add("map-directions");
+        this.directions.hidden = this.placeMarker.hidden = true;
+        const center = placeButton(this.directions, "", () => this.centerPlace(this.destination));
+        this.destinationName = document.createElement("span");
+        this.distanceLabel = document.createElement("span");
+        center.append(this.destinationName, this.distanceLabel);
+        const stop = placeButton(this.directions, "×", () => this.setDestination(null));
+        stop.title = ru ? "Снять маршрут" : "Stop guiding";
+        stop.setAttribute("aria-label", stop.title);
+        this.search = new NCMapSearch(layer, this.element, point => this.setDestination(point), point => {
+            const target = this.getDestination();
+            if (target && point.name === target.name && point.x === target.x && point.y === target.y && point.z === target.z)
+                this.setDestination(null);
         });
-        const targetLabel = layer.getManager().getSysString(SysString_T.TargetLocation);
-        const target = layer.button(this.element, 169, 355, 76, 23, TEX_BUTTON, TEX_BUTTON_DOWN, null, targetLabel, () => this.centerQuestLocation());
-
-        target.tabIndex = 0;
-        target.setAttribute("role", "button");
-        target.setAttribute("aria-label", targetLabel);
-        target.addEventListener("keydown", event => {
-            if (event.repeat || event.key !== "Enter" && event.key !== " ") return;
-
-            event.preventDefault();
-            layer.getManager().playButtonSound(true);
-            this.centerQuestLocation();
-        });
-        current.tabIndex = 0;
-        current.setAttribute("role", "button");
-        current.setAttribute("aria-label", label);
-        current.addEventListener("keydown", event => {
-            if (event.repeat || event.key !== "Enter" && event.key !== " ") return;
-
-            event.preventDefault();
-            layer.getManager().playButtonSound(true);
-            center();
-        });
-        this.viewport.classList.add("ndom-drag");
+        this.viewport.classList.add("ndom-drag", "map-control");
         this.viewport.addEventListener("mousedown", event => {
             if (event.button !== 0) return;
 
@@ -312,6 +339,7 @@ export class NCMapWnd {
             return;
         }
 
+        this.search.close();
         this.hideQuestCaption();
         this.hidePartyCaptions();
         window.clearTimeout(this.partyTimer);
@@ -485,6 +513,68 @@ export class NCMapWnd {
         }
     }
 
+    public setDeathLocation(location: Location_T | null) {
+        if (this.deathLocation) this.onReturn?.(null);
+        // The player position is mutable and changes on respawn.
+        this.deathLocation = location && { x: location.x, y: location.y, z: location.z };
+        this.deathButton.hidden = this.clearDeathButton.hidden = !location;
+        this.paintDeathMarker();
+    }
+
+    protected paintDeathMarker() {
+        const point = this.deathLocation;
+        this.deathMarker.hidden = !point || (this.mapId !== 0 && this.mapId !== this.getMapId(point.x, point.y, point.z));
+        if (this.deathMarker.hidden) return;
+
+        const [x, y] = this.projectPoint(point);
+        this.layer.place(this.deathMarker, x - 10, y - 10);
+    }
+
+    protected projectPoint({ x, y, z }: Location_T) {
+        return this.project(x, y, !this.mapId && z >= -6874 && z <= -4874);
+    }
+
+    protected centerDeath() {
+        if (!this.deathLocation) return;
+        this.centerPlace(this.deathLocation);
+        this.onReturn?.(this.deathLocation);
+    }
+
+    protected centerPlace(place: Location_T) {
+        if (!place) return;
+        if (this.mapId && this.mapId !== this.getMapId(place.x, place.y, place.z)) this.setMapId(0);
+        const [x, y] = this.projectPoint(place);
+        this.scrollTo(x - 164, y - 164);
+    }
+
+    protected setDestination(place: NamedPlace_T | null) {
+        this.onDestination(place);
+        this.centerPlace(place);
+        this.paintDestination();
+    }
+
+    protected paintDestination(force = false) {
+        const point = this.getDestination?.() ?? null;
+        if (force || this.destination !== point) {
+            this.destination = point;
+            this.directions.hidden = !point;
+            this.placeMarker.hidden = !point || (this.mapId !== 0 && this.mapId !== this.getMapId(point.x, point.y, point.z));
+            if (!point) return;
+            this.destinationName.textContent = this.destinationName.title = point.name;
+            this.placeMarker.setAttribute("aria-label", point.name);
+            const [x, y] = this.projectPoint(point);
+            this.layer.place(this.placeMarker, x - 8, y - 8);
+            const nearBottom = !this.placeMarker.hidden && arrMapInfo[this.mapId].height - y < 72;
+            this.layer.place(this.directions, 9, nearBottom ? 65 : 291);
+        }
+        if (!point) return;
+        const distance = Math.round(Math.hypot(this.worldX - point.x, this.worldY - point.y));
+        if (distance !== this.distance) {
+            this.distance = distance;
+            this.distanceLabel.textContent = this.search.distances.format(distance);
+        }
+    }
+
     public getQuestLocation() { return this.questLocation; }
     public setQuestLocation(location: QuestLocation_T) {
         this.questLocation = location;
@@ -569,6 +659,12 @@ export class NCMapWnd {
 
     protected getMapId(x: number, y: number, z: number) { return cacheMapIds.get(this.layer.getManager().getZoneNameInfo(x, y, z)?.id) || 0; }
 
+    protected setMapLabel() {
+        const label = this.ru ? (this.mapId ? "Карта города" : "Карта мира") + ". Перетаскивайте карту или нажимайте стрелки." :
+            (this.mapId ? "Town" : "World") + " map. Use arrow keys or drag to pan.";
+        this.viewport.setAttribute("aria-label", label);
+    }
+
     protected setMapId(id: number) {
         this.mapId = id;
         const info = arrMapInfo[id];
@@ -579,7 +675,7 @@ export class NCMapWnd {
         this.townMap.hidden = true;
         this.paintGrid();
         this.returnButton.hidden = id === 0;
-        this.viewport.setAttribute("aria-label", `${id ? "Town" : "World"} map. Use arrow keys or drag to pan.`);
+        this.setMapLabel();
         if (id)
             this.layer.place(this.townMap, 0, 0, info.width, info.height);
         this.loadMapTextures(id);
@@ -589,6 +685,8 @@ export class NCMapWnd {
             this.layer.place(marker.element, marker.x, marker.y);
         }
         this.setQuestLocation(this.questLocation);
+        this.paintDeathMarker();
+        this.paintDestination(true);
         this.placeCursedWeapons();
         this.paintTargetMarkers();
         this.paintPartyMarkers();
@@ -641,12 +739,13 @@ export class NCMapWnd {
         this.worldX = x;
         this.worldY = y;
         this.worldZ = z;
+        this.paintDestination();
         const height = Math.trunc(z);
         const name = this.layer.getManager().getZoneName(x, y, z);
 
         if (name !== this.zoneName) {
             this.zoneName = name;
-            const text = `${this.layer.getManager().getSysString(SysString_T.CurrentPosition)} : ${name}`;
+            const text = this.ru ? "Вы здесь · " + name : `${this.layer.getManager().getSysString(SysString_T.CurrentPosition)} : ${name}`;
 
             this.layer.renderText(this.zoneCaption, text, NWindowStyle.DEFAULT_COLOR);
             this.zoneCaption.setAttribute("aria-label", text);
@@ -669,8 +768,9 @@ export class NCMapWnd {
         this.centerPosition();
     }
 
-    public showTarget(location: { x: number, y: number, z: number }) {
-        this.setTargetLocations([location]);
+    public showTarget(location: Location_T, markers: readonly Location_T[] = []) {
+        this.search.close();
+        this.setTargetLocations([...markers, location]);
         this.centerLocation(location.x, location.y, location.z);
     }
 

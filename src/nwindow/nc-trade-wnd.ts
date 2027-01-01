@@ -1,3 +1,4 @@
+import { createEnchantLabel, isEnchanted } from "./enchant-label";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import NDomLayer, { NDOM_SCROLL_TEXTURES, type NDomScrollPane_T } from "./ndom";
 import { FontType_T } from "./nwindow-canvas";
@@ -253,6 +254,7 @@ export class NCTradeWnd {
             this.layer.place(button, index % 6 * 37, Math.trunc(index / 6) * 35, index % 6 === 5 ? 38 : 37, 35);
             this.layer.tile(button, 0, 0, 34, 34, 0, 0, 34, 34, TEX_OUTLINE);
             this.layer.tile(button, 1, 1, 32, 32, 0, 0, 32, 32, strings.itemIcons[item.itemId]);
+            if (isEnchanted(item)) createEnchantLabel(this.layer, button, item.enchantLevel);
             if (mode === TradePane_T.Available) {
                 const frame = this.layer.tile(button, 0, 0, 34, 34, 0, 0, 34, 34, TEX_SELECTED);
 

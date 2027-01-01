@@ -9,7 +9,10 @@ import type RenderManager from "../../rendering/render-manager";
 import { AnimationComponent, ExtraMeshAnimationComponent } from "./animation-component";
 import type LitSkinnedMesh from "../lit-skinned-mesh";
 import type MeshStaticMaterial from "../../materials/mesh-static-material/mesh-static-material";
-import type { IWeaponEnchantEffect, IWeaponEnchantMesh } from "@l2js/engine/contracts/pawn";
+import { getEnchantLook } from "../../game/enchant-tiers";
+import { WeaponType, type IWeaponEnchantEffect, type IWeaponEnchantMesh } from "@l2js/engine/contracts/pawn";
+import { createBlade } from "../antharas-weapon";
+import { bladeStyle, type BladeKind_T, type BladeStyle_T } from "../weapon-model";
 import { EQUIPMENT_MESHES_CHANGED_EVENT } from "../../rendering/components/pawn-renderable-component";
 import { PAWN_TELEPORTED_EVENT } from "../../physics/components/pawn-movement-component";
 import CloakSimulation from "../cloak-simulation";
@@ -44,19 +47,15 @@ class EquippedItem extends GameObject {
     public readonly scriptProperties = new Map<string, any>();
 }
 
-class EquipmentMeshComponent extends ActorMeshComponent {
-    public getMesh(): LitSkinnedMesh { return this.mesh; }
-}
-
 export class PawnEquipmentComponent extends ObjectComponent<BaseActor> {
     public readonly componentName = "pawnEquipment";
     protected library: DecodeLibrary;
     protected readonly renderManager: RenderManager;
     protected readonly items: { object: GameObject; bone: string | number; mesh?: LitSkinnedMesh; animation?: ExtraMeshAnimationComponent; cloak?: CloakSimulation }[] = [];
-    protected hiddenAnimation: string = null;
+    protected hiddenAnimation: { name: string, right: boolean, left: boolean } = null;
     protected weaponScale: number = null;
 
-    public constructor(library: DecodeLibrary, renderManager: RenderManager) {
+    public constructor(library: DecodeLibrary, renderManager: RenderManager, protected localBlade: BladeKind_T = null) {
         super();
 
         this.library = library;
@@ -69,7 +68,9 @@ export class PawnEquipmentComponent extends ObjectComponent<BaseActor> {
 
         if (equipment) {
             for (const item of equipment.items) {
-                if (!this.attachItem(item.mesh, item.skins, item.bone, item.extraMesh)) continue;
+                const look = this.localBlade && equipment.weaponType === WeaponType.WT_1HS && item.bone === "RightHandBone"
+                    && !item.extraMesh && item.enchantMesh?.level !== 0 ? bladeStyle(this.localBlade) : null;
+                if (!this.attachItem(item.mesh, item.skins, item.bone, item.extraMesh, look)) continue;
                 if (item.enchantMesh) this.attachEnchantMesh(item.enchantMesh, item.bone as string);
                 if (item.enchantEffect) this.attachEnchantEffect(item.enchantEffect, typeof item.bone === "string" && item.bone.startsWith("Left") ? "LeftHandBone" : "RightHandBone");
             }
@@ -80,7 +81,15 @@ export class PawnEquipmentComponent extends ObjectComponent<BaseActor> {
         this.dispatchEvent(EQUIPMENT_MESHES_CHANGED_EVENT, this.items.filter(item => item.mesh).map(item => item.mesh));
     }
 
-    public setLibrary(library: DecodeLibrary): void {
+    public refreshLook(kind: BladeKind_T): void {
+        if (this.localBlade !== kind || this.library.pawnEquipment?.weaponType !== WeaponType.WT_1HS) return;
+
+        const hidden = this.hiddenAnimation;
+        this.setLibrary(this.library, kind);
+        if (hidden) this.hideForAnimation(hidden.name, hidden.right, hidden.left);
+    }
+
+    public setLibrary(library: DecodeLibrary, localBlade: BladeKind_T): void {
         const meshes = this.items.filter(item => item.mesh).map(item => item.mesh);
         const resources = new Set<Material | Texture>();
 
@@ -89,6 +98,7 @@ export class PawnEquipmentComponent extends ObjectComponent<BaseActor> {
         try {
             this.onDetach();
             this.library = library;
+            this.localBlade = localBlade;
             this.hiddenAnimation = null;
             this.onAttach();
         } catch (error) {
@@ -100,7 +110,7 @@ export class PawnEquipmentComponent extends ObjectComponent<BaseActor> {
         }
     }
 
-    protected attachItem(mesh: string, skins: string[], bone: string | number, extraMesh = false): EquippedItem {
+    protected attachItem(mesh: string, skins: string[], bone: string | number, extraMesh = false, look: BladeStyle_T = null): EquippedItem {
         if (!mesh || mesh.toLowerCase() === "none") return null;
 
         const parent = this.getParent();
@@ -121,7 +131,8 @@ export class PawnEquipmentComponent extends ObjectComponent<BaseActor> {
         item.scriptProperties.set("bUnlit", false);
         item.scriptProperties.set("AmbientGlow", parent.getUnrealScriptProperty("AmbientGlow"));
         item.scriptProperties.set("ScaleGlow", parent.getUnrealScriptProperty("ScaleGlow"));
-        const meshComponent = item.addComponent(new EquipmentMeshComponent(this.library, this.renderManager));
+        const appearance = look ? () => createBlade(this.localBlade, look) : null;
+        const meshComponent = item.addComponent(new ActorMeshComponent(this.library, this.renderManager, appearance));
         meshComponent.onUpdate();
         const equipmentMesh = meshComponent.getMesh();
         if (bone === "cape_bone") {
@@ -155,6 +166,8 @@ export class PawnEquipmentComponent extends ObjectComponent<BaseActor> {
 
         if (!item) return;
 
+        const look = getEnchantLook(info.level);
+
         item.scriptProperties.set("bActorShadows", false);
         item.scale.fromArray(info.scale);
         item.position.fromArray(info.offset).multiply(item.scale);
@@ -168,10 +181,11 @@ export class PawnEquipmentComponent extends ObjectComponent<BaseActor> {
             for (const material of materials) {
                 const fade = material.uniforms.shDiffuse.value?.fadeColors;
 
-                if (!fade || !info.colors) continue;
+                if (!fade || !look) continue;
 
-                fade.color1.fromArray(info.colors[0]);
-                fade.color2.fromArray(info.colors[1]);
+                fade.color1.fromArray(look.glow[0]).multiplyScalar(1 / 255);
+                fade.color2.fromArray(look.glow[1]).multiplyScalar(1 / 255);
+                fade.period = look.period;
             }
         });
     }
@@ -214,7 +228,7 @@ export class PawnEquipmentComponent extends ObjectComponent<BaseActor> {
     }
 
     public hideForAnimation(animation: string, right: boolean, left: boolean): void {
-        this.hiddenAnimation = animation;
+        this.hiddenAnimation = { name: animation, right, left };
 
         for (const { object, bone } of this.items)
             object.visible = !(typeof bone === "string" && (bone.startsWith("Right") && right || bone.startsWith("Left") && left));
@@ -260,7 +274,7 @@ export class PawnEquipmentComponent extends ObjectComponent<BaseActor> {
             if (item.cloak && parent.visible) item.cloak.update(parent, deltaTime);
         }
 
-        if (!this.hiddenAnimation || this.getParent().isPlayingOneShotAnimation(this.hiddenAnimation)) return;
+        if (!this.hiddenAnimation || this.getParent().isPlayingOneShotAnimation(this.hiddenAnimation.name)) return;
 
         for (const item of this.items) item.object.visible = true;
         this.hiddenAnimation = null;

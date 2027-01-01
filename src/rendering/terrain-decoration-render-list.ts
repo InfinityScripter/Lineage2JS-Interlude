@@ -41,13 +41,16 @@ export class TerrainDecorationRenderList {
         this.arrItems.push(slice);
     }
 
-    public sort(items: any[], camera: THREE.PerspectiveCamera) {
+    public clearFrame() {
         for (let i = 0; i < this.sliceCount; i++) {
             const slice = this.arrSlices[i];
             slice.object = slice.geometry = slice.material = slice.range = null;
         }
         this.sliceCount = 0;
+    }
 
+    public sort(items: any[], camera: THREE.PerspectiveCamera) {
+        this.clearFrame();
         if (!camera?.isPerspectiveCamera) return;
         const firstPawn = items.findIndex(item => item.object.actorRenderable);
         if (firstPawn < 0) return;

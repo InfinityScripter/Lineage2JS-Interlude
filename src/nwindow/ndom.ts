@@ -366,13 +366,19 @@ export class NDomLayer {
         if (requests.length === 0) return;
 
         const keys = requests.map(([atlasKey]) => atlasKey);
-        const animations: { frames: (ImageBitmap | HTMLCanvasElement)[], frameTime: number }[] = requests.map(([, [key, tint]]) => tint === NWindowStyle.NO_TINT ? canvas.getTextureAnimation(key, useIntrinsicAlpha) : { frames: [canvas.getTintedImage(key, tint, -1, useIntrinsicAlpha)], frameTime: 0 });
+        const animations: { frames: (ImageBitmap | HTMLImageElement | HTMLCanvasElement)[], frameTime: number }[] = requests.map(([, [key, tint]]) => tint === NWindowStyle.NO_TINT ? canvas.getTextureAnimation(key, useIntrinsicAlpha) : { frames: [canvas.getTintedImage(key, tint, -1, useIntrinsicAlpha)], frameTime: 0 });
         const images = animations.flatMap(image => image.frames);
         const places: [number, number][] = [];
         const arrPages: number[][] = [[]];
+        const frames: AtlasFrame_T[] = [];
         let x = 0, y = 0, shelf = 0;
 
         for (const i of images.map((_, i) => i).sort((a, b) => images[b].height - images[a].height)) {
+            const image = images[i];
+            if ("src" in image) {
+                frames[i] = { url: image.src, x: 0, y: 0, atlasWidth: image.width, atlasHeight: image.height };
+                continue;
+            }
             if (x > 0 && x + images[i].width > atlasWidth) {
                 x = 0;
                 y += shelf + 1;
@@ -390,9 +396,8 @@ export class NDomLayer {
             shelf = Math.max(shelf, images[i].height);
         }
 
-        const frames: AtlasFrame_T[] = [];
-
         for (const page of arrPages) {
+            if (!page.length) continue;
             const atlas = document.createElement("canvas");
 
             atlas.width = Math.max(...page.map(i => places[i][0] + images[i].width + 1));
@@ -820,6 +825,7 @@ export class NDomLayer {
         };
 
         element.style.overflow = "hidden";
+        element.dataset.step = String(step);
         element.content = content;
         element.getScroll = () => scroll;
         const setScroll = (position: number, isClamped = true, isForced = true) => {

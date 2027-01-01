@@ -1,5 +1,6 @@
 import { StreamDrawUsage, InstancedBufferAttribute, InstancedBufferGeometry, Matrix4, Mesh, type BufferGeometry, type Event, type Quaternion, type Vector3, type Vector4 } from "three";
 import type MeshEmitterMaterial from "../../materials/mesh-emitter-material/mesh-emitter-material";
+import { markParticleUpload } from "./particle-upload";
 
 const tmpMatrix = new Matrix4();
 
@@ -50,11 +51,8 @@ export class InstancedMeshParticles extends Mesh<InstancedBufferGeometry, MeshEm
         this.renderCount = 0;
         if (count === 0) return;
 
-        for (const [attribute, size] of [[this.transformAttr, 16], [this.tintAttr, 4]] as const) {
-            attribute.clearUpdateRanges();
-            attribute.addUpdateRange(0, count * size);
-            attribute.needsUpdate = true;
-        }
+        markParticleUpload(this.transformAttr, count * 16);
+        markParticleUpload(this.tintAttr, count * 4);
     }
 
     public clearInstances() {

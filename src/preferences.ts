@@ -12,6 +12,20 @@ export function useRussian(): boolean {
     return (new URLSearchParams(location.search).get("lang") || preferences.getItem("lang") || navigator.language).startsWith("ru");
 }
 
+export function fogPresetKey(touch: boolean): string {
+    return touch ? "fogPreset:touch" : "fogPreset:desktop";
+}
+
+export function readFogPreset(touch: boolean): string {
+    const saved = preferences.getItem(fogPresetKey(touch));
+    if (saved !== null) return saved;
+
+    // Older clients saved the touch default (3) on every first visit, even without opening settings.
+    const legacy = preferences.getItem("fogPreset:*");
+    if (touch && (legacy === null || legacy === "3")) return "1";
+    return legacy ?? "4";
+}
+
 export const preferences = {
     getItem(key: string): string | null {
         if (temporary.has(key)) return temporary.get(key);

@@ -5,6 +5,7 @@ import { availableTextureLevel, registerArrayDetail } from "../../materials/text
 import { copyTextureFiltering, copyTextureLOD, getTextureLODBounds } from "../../materials/texture-settings";
 
 type TextureEntry_T = { index: number; material: Material; texture: CompressedTexture };
+const MAX_LAYERS = 256; // The unnormalized byte below represents layers 0 through 255.
 
 // Only the packed copy is disposable. Three reads these mips again after a WebGL context restore.
 // Keep the original compressed views, not the materials or two full copies of the texture array.
@@ -34,7 +35,9 @@ export function* createStaticMeshTextureBatchJob(object: any, indices: ArrayLike
     const materials = object.material as Material[];
     if (!Array.isArray(materials) || !indices) return;
 
-    const geometry = object.geometry, owners = new Int32Array(geometry.attributes.position.count), bad = new Set<number>();
+    const geometry = object.geometry, bad = new Set<number>();
+    const OwnerArray = materials.length <= 32768 ? Int16Array : Int32Array;
+    const owners = new OwnerArray(geometry.attributes.position.count);
     owners.fill(-1);
     let budget = 65536;
     for (const element of object.batchElements) for (const group of element.groups) {
@@ -91,8 +94,8 @@ export function* createStaticMeshTextureBatchJob(object: any, indices: ArrayLike
     }
     const remap = new Map<number, number>(), layers = new Map<number, number>(), target = materials.slice();
     for (const entries of buckets.values()) {
-        for (let start = 0; start < entries.length; start += 256) {
-            const group = entries.slice(start, start + 256);
+        for (let start = 0; start < entries.length; start += MAX_LAYERS) {
+            const group = entries.slice(start, start + MAX_LAYERS);
             if (group.length < 2) continue;
 
             const textures = Array.from(new Set(group.map(entry => entry.texture))), first = textures[0];
@@ -148,7 +151,7 @@ export function* createStaticMeshTextureBatchJob(object: any, indices: ArrayLike
     }
     if (!remap.size) return;
 
-    const layerValues = new Float32Array(owners.length);
+    const layerValues = new Uint8Array(owners.length);
     budget = 65536;
     for (const element of object.batchElements) for (const group of element.groups) {
         const layer = layers.get(group.materialIndex);

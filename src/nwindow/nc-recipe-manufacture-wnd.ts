@@ -8,6 +8,8 @@ import SystemMessage_T from "./system-message";
 import SysString_T from "./sys-string";
 import NWindowStyle from "./nwindow-style";
 import { isHovered } from "../touch/touch-mode";
+import { useRussian } from "../preferences";
+import { recipeMaterials, type RecipeMaterial_T } from "./craft-hunt";
 
 const TEX_BACK = "L2UI_CH3.RecipeWnd.Recipe4_Back";
 const TEX_MP = "L2UI_CH3.PlayerStatusWnd.ps_mpbar";
@@ -19,16 +21,15 @@ const TEX_SHORTAGE = "NWindow.ChatBack";
 const TEX_BUTTON = SKIN_SLOTS.button;
 const TEX_BUTTON_DOWN = SKIN_SLOTS.buttonDown;
 
-type RecipeMaterial_T = { itemId: number, count: number, required: number };
-
 export function getRecipeMpWidth(current: number, maximum: number) { return maximum === 0 ? 0 : Math.min(165, Math.max(0, Math.trunc(Math.imul(current, 165) / maximum))); }
 
 export class NCRecipeManufactureWnd {
-    public static getTextures() { return [TEX_BACK, TEX_MP, TEX_TREE, TEX_TREE_DOWN, TEX_OUTLINE, TEX_OUTLINE_DOWN, TEX_SHORTAGE, TEX_BUTTON, TEX_BUTTON_DOWN, ...NCFrameCtrl.getTextures(), ...NDOM_SCROLL_TEXTURES]; }
+    public static getTextures() { return [TEX_BACK, TEX_MP, TEX_TREE, TEX_TREE_DOWN, TEX_OUTLINE, TEX_OUTLINE_DOWN, TEX_SHORTAGE, TEX_BUTTON, TEX_BUTTON_DOWN, SKIN_SLOTS.bigButton, SKIN_SLOTS.bigButtonDown, ...NCFrameCtrl.getTextures(), ...NDOM_SCROLL_TEXTURES]; }
     public readonly element: HTMLDivElement;
     public onCreate: (id: number) => void = null;
     public onBack: (isDwarven: boolean) => void = null;
     public onTree: (recipe: RecipeInfo_T) => void = null;
+    public onHunt: (recipe: RecipeInfo_T) => void = null;
     public onTooltip: (material: RecipeMaterial_T, button: HTMLElement, isDetailed: boolean) => void = null;
     public onHideTooltip: () => void = null;
     public onSelect: () => void = null;
@@ -61,6 +62,9 @@ export class NCRecipeManufactureWnd {
         this.element.setAttribute("aria-label", manager.getSysString(SysString_T.ItemCreation));
         this.header = layer.createWindow(0, 20, 256, 90, this.element);
         layer.text(this.element, manager.getSysString(SysString_T.IngredientS), NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 11, 124);
+        layer.button(this.element, 120, 111, 126, 28, SKIN_SLOTS.bigButton, SKIN_SLOTS.bigButtonDown, null, useRussian() ? "Где добыть" : "Find materials", () => {
+            if (this.recipe) this.onHunt?.(this.recipe);
+        }, null, 96);
         layer.text(this.element, manager.getSysString(SysString_T.ResultS), NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 11, 290);
         layer.text(this.element, manager.getSysString(SysString_T.CreatorMP), NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 18, 261);
         this.mp = layer.tile(this.element, 75, 261, 165, 12, 0, 0, 8, 12, TEX_MP);
@@ -173,7 +177,7 @@ export class NCRecipeManufactureWnd {
         this.list.content.replaceChildren();
         this.result.replaceChildren();
         if (this.onHideTooltip) this.onHideTooltip();
-        this.materials = recipe.materials.slice(0, 160).map(([itemId, required]) => ({ itemId, required, count: inventory.reduce((count, item) => count + (!item.isEquipped && item.itemId === itemId ? item.count : 0), 0) }));
+        this.materials = recipeMaterials(recipe, inventory).slice(0, 160);
         this.setInventory(inventory);
         this.setMp(state.curMp, state.maxMp);
         if (this.isVisible() && (state.status === RecipeMakeStatus_T.Failure || state.status === RecipeMakeStatus_T.Success)) { // L2J reports success for a recipe that was only opened

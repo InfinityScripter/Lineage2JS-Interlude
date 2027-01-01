@@ -12,6 +12,16 @@ export type TooltipInfo_T = { title: string; extentTitle?: string; titleRuns?: {
 export type TooltipSource_T = string | TooltipInfo_T | (() => string | TooltipInfo_T);
 type TooltipLayout_T = { width: number; height: number; runs: { x: number; y: number; color: number; text: string }[]; };
 
+export function fitTooltip(screen: { width: number, height: number }, anchorX: number, anchorY: number, w: number, h: number, topOffset: number): [number, number] {
+    const x = Math.max(0, Math.min(anchorX, screen.width - w));
+
+    if (anchorY >= h) return [x, anchorY - h];
+    if (anchorY + topOffset + h <= screen.height) return [x, anchorY + topOffset];
+
+    // No room above or below the icon: stand beside it.
+    return [anchorX + 34 + w <= screen.width ? anchorX + 34 : anchorX >= w ? anchorX - w : x, Math.max(0, screen.height - h)];
+}
+
 export class NCTooltip { // Tooltip helper owned by every NCWnd ([wnd+0x8c], NCWnd::OnCreate 0x100360d6); nine 8x8 slices.
     public getTextures(): string[] { return TEX_TOOLTIP_SLICES; }
 
@@ -143,10 +153,9 @@ export class NCTooltip { // Tooltip helper owned by every NCWnd ([wnd+0x8c], NCW
 
     public placeDOM(layer: NDomLayer, tooltip: HTMLDivElement, anchorX: number, anchorY: number, topOffset = 32) {
         const canvas = layer.getManager().canvas, scale = canvas.cssScale;
-        const x = Math.max(0, Math.min(anchorX, canvas.width - parseFloat(tooltip.style.width)));
-        const y = anchorY - parseFloat(tooltip.style.height);
+        const [x, y] = fitTooltip(canvas, anchorX, anchorY, parseFloat(tooltip.style.width), parseFloat(tooltip.style.height), topOffset);
 
-        layer.place(tooltip, x * scale, (y < 0 ? anchorY + topOffset : y) * scale);
+        layer.place(tooltip, x * scale, y * scale);
         tooltip.style.transform = `scale(${scale})`;
     }
 

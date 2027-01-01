@@ -147,6 +147,10 @@ function createModuleConfig({ name, resolve, entry: _entry, library, isWorker })
         }, {
             test: /\.(vs|fs|glsl)$/,
             loader: "raw-loader"
+        }, {
+            // The character hall must also work from a saved client without a site asset.
+            test: /[\\/]selection-hall\.webp$/,
+            type: "asset/inline"
         }];
 
 
@@ -226,7 +230,10 @@ function createModuleConfig({ name, resolve, entry: _entry, library, isWorker })
             resolve: !isWorker ? { ...resolve, alias: { ...resolve.alias, "three$": path.resolve(__dirname, "../node_modules/three/src/Three.js"), "three": path.resolve(__dirname, "../node_modules/three") } } : resolve,
             optimization: {
                 minimize,
-                minimizer: [new TerserPlugin({ extractComments: false, terserOptions: { keep_classnames: true, keep_fnames: true } })] // the code asks objects for constructor.name
+                minimizer: [new TerserPlugin({ extractComments: false, terserOptions: {
+                    keep_classnames: true, keep_fnames: true, // the code asks objects for constructor.name
+                    compress: { reduce_funcs: false } // keep WebGL helpers outside per-draw calls
+                } })]
             },
             module: { rules },
             plugins,

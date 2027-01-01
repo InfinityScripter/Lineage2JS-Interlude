@@ -47,9 +47,11 @@ export class NetworkCommunity {
     public readonly allyCrests = new Map<number, Uint8Array>();
     public questArrowDestination: GamePackets.Location_T = null;
     public isQuestArrowOn = false;
+    public localDestination: GamePackets.Location_T & ({ source: "atlas" | "death" } | { source: "guide", name: string }) = null;
     public readonly mapMarkers: GamePackets.Location_T[] = [];
     public readonly radarMarkers: GamePackets.Location_T[] = [];
     protected readonly radarState: RadarState_T = { party: [], target: null, markers: this.radarMarkers };
+    protected readonly routeMarkers: GamePackets.Location_T[] = [];
     public readonly partyPositions = new Map<number, GamePackets.Location_T>();
     public townMap: GamePackets.TownMap_T = null;
     public calculatorId = 0;
@@ -98,8 +100,14 @@ export class NetworkCommunity {
 
         render.questArrow.createEffect = path => asset.createEffect(path);
         render.questArrow.canDraw = () => this.network.actors.inWorld && !this.network.movement.isObserving();
-        render.questArrow.getDestination = () => this.isQuestArrowOn && this.network.ui.isQuestArrowEnabled() ? this.questArrowDestination : null;
+        render.questArrow.getDestination = () => this.network.ui.isQuestArrowEnabled(this.localDestination?.source === "guide")
+            ? this.localDestination ?? (this.isQuestArrowOn ? this.questArrowDestination : null) : null;
         render.questArrow.onArrival = () => {
+            if (this.localDestination) {
+                this.localDestination = null;
+                return;
+            }
+
             this.isQuestArrowOn = false;
             this.radarMarkers.length = 0;
             this.mapMarkers.length = 0;
@@ -121,6 +129,11 @@ export class NetworkCommunity {
         }
 
         state.target = target && target.actor ? target.actor.position : null;
+        if (this.localDestination?.source === "guide") {
+            this.routeMarkers.length = 0;
+            this.routeMarkers.push(this.localDestination, ...this.radarMarkers);
+            state.markers = this.routeMarkers;
+        } else state.markers = this.radarMarkers;
 
         return state;
     }
@@ -694,9 +707,14 @@ export class NetworkCommunity {
 
     public onSystemMessage(packet: PacketReader) {
         const message = this.readSystemMessage(packet);
+        let displayText = message.text;
 
-        this.showSystemMessage(message.id, message.text);
-        if (message.id === SystemMessage_T.ServerText && message.params[0]?.startsWith("Hunt: stopped.")) this.network.ui.setHunting(false);
+        if (message.id === SystemMessage_T.ServerText) {
+            const text = message.params[0];
+            if (text?.startsWith("Hunt: stopped.")) this.network.ui.setHunting(false);
+            displayText = this.network.huntPotions.onServerText(text) ?? displayText;
+        }
+        this.showSystemMessage(message.id, displayText);
         if (message.id === SystemMessage_T.SkillEnchantSucceeded || message.id === SystemMessage_T.SkillEnchantFailed)
             this.network.requestSkillList();
         this.network.combat.onSystemMessage(message.id);
@@ -1011,6 +1029,7 @@ export class NetworkCommunity {
 
         switch (action) {
             case GamePackets.RadarAction_T.ADD:
+                this.localDestination = null;
                 this.questArrowDestination = location;
                 this.isQuestArrowOn = true;
                 if (type !== GamePackets.RadarType_T.MAP) this.radarMarkers.push(location);
@@ -1043,6 +1062,7 @@ export class NetworkCommunity {
 
         switch (radar.action) {
             case GamePackets.RadarAction_T.ADD:
+                this.localDestination = null;
                 this.questArrowDestination = { x: radar.x, y: radar.y, z: radar.z };
                 this.isQuestArrowOn = true;
                 if (radar.type === GamePackets.RadarType_T.RADAR || radar.type === GamePackets.RadarType_T.BOTH) this.radarMarkers.push({ x: radar.x, y: radar.y, z: radar.z });
@@ -1292,6 +1312,7 @@ export class NetworkCommunity {
         if (mode > GamePackets.OlympiadMode_T.Observer) throw new Error(`Invalid ExOlympiadMode ${mode}.`);
 
         this.olympiadMode = mode;
+        this.network.huntPotions.onOlympiadMode();
         this.network.ui.setOlympiadMode(mode);
     }
 

@@ -34,8 +34,10 @@ export function reportSectorProgress(detail: SectorProgress_T, rejected?: Reject
 
 function isAssetCatalog(sectorName: string): boolean { return ASSET_CATALOGS.includes(sectorName); }
 
+const CHARACTER_BUNDLE = /^character_\d+_/;
+
 function cacheFileName(sectorName: string, settings: LoadSettings_T): string {
-    return `${sectorName}.v${getCacheVersion(settings)}.${hashSettings(settings)}.bin`;
+    return `${sectorName}.v${getCacheVersion(settings)}.${hashSettings(settings, CHARACTER_BUNDLE.test(sectorName))}.bin`;
 }
 
 function preparedSize(file: string, settings: LoadSettings_T): number {
@@ -232,7 +234,7 @@ export async function loadCachedLibrary(sectorName: string, settings: LoadSettin
     }
 }
 
-export async function openCachedLibrary(sectorName: string, settings: LoadSettings_T, preparePackageAsset: (value: any, name: string, uuid: string) => any = null, skipPrepared = skipPreparedDownload(sectorName, settings)): Promise<SeekableLibrary_T | null> {
+export async function openCachedLibrary(sectorName: string, settings: LoadSettings_T, preparePackageAsset: (value: any, name: string, uuid: string) => any = null, skipPrepared = skipPreparedDownload(sectorName, settings), owned?: WeakSet<ArrayBuffer>): Promise<SeekableLibrary_T | null> {
     const fileName = cacheFileName(sectorName, settings);
     if (!isCacheEnabled(settings) && !preparedSize(fileName, settings)) return null;
 
@@ -260,9 +262,9 @@ export async function openCachedLibrary(sectorName: string, settings: LoadSettin
                     sound.uri = preparedSoundUri(part);
                 }
                 delete library.preparedSounds;
-                await hydrateLibraryFile(seekable, [library.geometries, library.staticMeshBatches, layers]);
+                await hydrateLibraryFile(seekable, [library.geometries, library.staticMeshBatches, layers], owned);
                 restoreDecorations(layers);
-                restorePreparedBatches(library);
+                restorePreparedBatches(library, owned);
             }
             seekable.packageBuffers = new Set();
             if (!await restorePackageAssets(seekable.library, settings, preparePackageAsset, seekable.packageBuffers)) {
@@ -332,7 +334,7 @@ export async function storeCachedLibraryDurable(sectorName: string, settings: Lo
         }
 
         return await requestWebLock(cacheFileName(sectorName, settings), async () => {
-            if (/^(npc_|character_\d+_)/.test(sectorName)) {
+            if (sectorName.startsWith("npc_") || CHARACTER_BUNDLE.test(sectorName)) {
                 const file = await getCachedFile(sectorName, settings);
 
                 if (file) {

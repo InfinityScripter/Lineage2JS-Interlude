@@ -4,7 +4,9 @@ import { isTouchMode } from "../touch/touch-mode";
 import { isSkinImageUrl, type SkinTextures } from "./skin-textures";
 import NWindowStyle from "./nwindow-style";
 
-type UIImage_T = { frames: ImageBitmap[], frameTime: number };
+type UIFrame_T = ImageBitmap | HTMLImageElement;
+type UIImage_T = { frames: UIFrame_T[], frameTime: number };
+type OverlayTile_T = [x: number, y: number, w: number, h: number, u: number, v: number, uw: number, vh: number, path: string, alpha?: number, color?: number];
 type Glyph_T = { u: number, v: number, w: number, h: number };
 type Font_T = { css: string, lineHeight: number, baseline: number, texture?: string, glyphs?: Map<number, Glyph_T> };
 
@@ -42,9 +44,41 @@ function parseGlyphs(buffer: ArrayBuffer): Map<number, Glyph_T> { // NL2Font::Lo
     return glyphs;
 }
 
+async function decodeUIFrame(frame: ArrayBuffer, width: number, height: number, touch: boolean): Promise<UIFrame_T> {
+    const data = new ImageData(new Uint8ClampedArray(frame), width, height);
+
+    // Large backgrounds can share one compressed source with the DOM. Unlike a
+    // permanent ImageBitmap, the browser may discard their decoded pixels when idle.
+    if (touch && width * height >= 256 * 256) {
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        if (context && canvas.toBlob) {
+            context.putImageData(data, 0, 0);
+            const blob = await new Promise<Blob>(resolve => canvas.toBlob(resolve, "image/png"));
+            canvas.width = canvas.height = 0;
+            if (blob) {
+                const image = new Image(width, height);
+                const loaded = await new Promise<boolean>(resolve => {
+                    image.onload = () => resolve(true);
+                    image.onerror = () => resolve(false);
+                    image.src = URL.createObjectURL(blob);
+                });
+                image.onload = image.onerror = null;
+                if (loaded) return image;
+                URL.revokeObjectURL(image.src);
+            }
+        }
+    }
+
+    return createImageBitmap(data);
+}
+
 export class NWindowCanvas { // Mirrors the two NWindow paint primitives: 0x10012d90 (texture tile) and 0x10012aa0 (text).
     public readonly element = document.createElement("canvas");
     protected readonly context = this.element.getContext("2d");
+    private overlayTiles: OverlayTile_T[] = null;
     protected readonly asset: AssetManager;
     protected readonly skin: SkinTextures;
     protected readonly textures = new Map<string, UIImage_T>();
@@ -73,6 +107,12 @@ export class NWindowCanvas { // Mirrors the two NWindow paint primitives: 0x1001
         this.cssScale = this.uiScale;
         this.width = Math.floor(width / this.cssScale);
         this.height = Math.floor(height / this.cssScale);
+        this.overlayTiles = isTouchMode() ? [] : null;
+        if (this.overlayTiles) {
+            this.element.width = this.element.height = 0;
+            return;
+        }
+        this.element.style.left = this.element.style.top = "0px";
         this.element.width = Math.round(this.width * this.scale);
         this.element.height = Math.round(this.height * this.scale);
         this.element.style.width = `${this.width * this.cssScale}px`;
@@ -157,16 +197,20 @@ export class NWindowCanvas { // Mirrors the two NWindow paint primitives: 0x1001
 
             // On touch devices, release each package's raw RGBA frames before decoding the next one.
             const packages = [...byPackage.values()];
-            const batches = isTouchMode() ? packages.map(group => [group]) : [packages];
+            const touch = isTouchMode();
+            const batches = touch ? packages.map(group => [group]) : [packages];
 
             for (const batch of batches) {
                 const decoded = (await Promise.all(batch.map(group => this.asset.decodeUITextures(group, useIntrinsicAlpha)))).flat();
 
-                for (const texture of decoded) {
-                    const image = { frames: await Promise.all(texture.frames.map(frame => createImageBitmap(new ImageData(new Uint8ClampedArray(frame), texture.width, texture.height)))), frameTime: texture.frameTime };
-
+                const load = async (texture: typeof decoded[number]) => {
+                    const image = { frames: await Promise.all(texture.frames.map(frame => decodeUIFrame(frame, texture.width, texture.height, touch))), frameTime: texture.frameTime };
+                    // The decoder returns a private RGBA copy. Each image has taken a snapshot.
+                    if (touch) for (const frame of texture.frames) frame.transfer?.(0);
                     for (const key of keysBySource.get(texture.path.toLowerCase())) this.textures.set(key, image);
-                }
+                };
+                const parallel = touch ? 8 : 1;
+                for (let i = 0; i < decoded.length; i += parallel) await Promise.all(decoded.slice(i, i + parallel).map(load));
             }
 
             const defaultKey = this.getTextureKey(TEX_DEFAULT_ICON, useIntrinsicAlpha);
@@ -183,7 +227,7 @@ export class NWindowCanvas { // Mirrors the two NWindow paint primitives: 0x1001
     public hasTexture(path: string, useIntrinsicAlpha = true): boolean { return !!this.textures.get(this.getTextureKey(path, useIntrinsicAlpha)); }
     public getTextureAnimation(path: string, useIntrinsicAlpha = true): UIImage_T { return this.textures.get(this.getTextureKey(path, useIntrinsicAlpha)); }
 
-    public getTexture(path: string, useIntrinsicAlpha = true): ImageBitmap {
+    public getTexture(path: string, useIntrinsicAlpha = true): UIFrame_T {
         const key = this.getTextureKey(path, useIntrinsicAlpha);
 
         if (!this.textures.has(key) && !this.pending.has(key)) throw new Error(`UI texture '${path}' was never loaded.`);
@@ -199,16 +243,55 @@ export class NWindowCanvas { // Mirrors the two NWindow paint primitives: 0x1001
     }
 
     public beginFrame() {
+        this.isAnimating = false;
+        if (this.overlayTiles) {
+            this.overlayTiles.length = 0;
+            return;
+        }
         const context = this.context;
 
         context.setTransform(this.scale, 0, 0, this.scale, 0, 0);
         context.clearRect(0, 0, this.width, this.height);
         context.imageSmoothingEnabled = true;
-        this.isAnimating = false;
     }
 
-    public drawTile(x: number, y: number, w: number, h: number, u: number, v: number, uw: number, vh: number, path: string, alpha: number = 0xff, color: number = NWindowStyle.NO_TINT) {
-        this.renderTile(this.context, x, y, w, h, u, v, uw, vh, path, alpha, color);
+    public drawTile(...tile: OverlayTile_T) {
+        if (this.overlayTiles) this.overlayTiles.push(tile);
+        else this.renderTile(this.context, ...tile);
+    }
+
+    // Only the small gauges above the player use this surface. Keep their
+    // positions on the same physical pixel grid as the full-screen canvas.
+    public endFrame() {
+        if (!this.overlayTiles) return;
+        const { element, context, scale } = this;
+        let left = this.width, top = this.height, right = 0, bottom = 0;
+        for (const [x, y, w, h] of this.overlayTiles) {
+            left = Math.min(left, x);
+            top = Math.min(top, y);
+            right = Math.max(right, x + w);
+            bottom = Math.max(bottom, y + h);
+        }
+        left = Math.max(0, Math.floor(left * scale));
+        top = Math.max(0, Math.floor(top * scale));
+        const width = Math.min(Math.round(this.width * scale), Math.ceil(right * scale)) - left;
+        const height = Math.min(Math.round(this.height * scale), Math.ceil(bottom * scale)) - top;
+        if (width <= 0 || height <= 0) {
+            if (element.width) element.width = element.height = 0;
+            return;
+        }
+
+        if (element.width !== width) element.width = width;
+        if (element.height !== height) element.height = height;
+        const pixel = this.cssScale / scale;
+        element.style.left = left * pixel + "px";
+        element.style.top = top * pixel + "px";
+        element.style.width = width * pixel + "px";
+        element.style.height = height * pixel + "px";
+        context.setTransform(1, 0, 0, 1, 0, 0);
+        context.clearRect(0, 0, width, height);
+        context.setTransform(scale, 0, 0, scale, -left, -top);
+        for (const tile of this.overlayTiles) this.renderTile(context, ...tile);
     }
 
     public renderTile(context: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, u: number, v: number, uw: number, vh: number, path: string, alpha: number = 0xff, color: number = NWindowStyle.NO_TINT) {

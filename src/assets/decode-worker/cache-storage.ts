@@ -32,8 +32,9 @@ export function getCacheVersion(settings: LoadSettings_T): number {
     return settings.cache === false ? 0 : settings.cache?.version ?? 0;
 }
 
-export function hashSettings(settings: LoadSettings_T): string {
-    const json = JSON.stringify({ ...settings, loadExtendedBoneInfluences: settings.loadExtendedBoneInfluences !== false, cache: undefined, textures: undefined, rgbaTextures: settings.rgbaTextures !== false, decodeWorkerPoolSize: undefined });
+export function hashSettings(settings: LoadSettings_T, characterBundle = false): string {
+    // Keep the existing keys for maps, catalogs and desktop characters.
+    const json = JSON.stringify({ ...settings, loadExtendedBoneInfluences: settings.loadExtendedBoneInfluences !== false, cache: undefined, textures: undefined, rgbaTextures: settings.rgbaTextures !== false, decodeWorkerPoolSize: undefined, loadCharacterLods: characterBundle && settings.loadCharacterLods || undefined });
     let hash = 5381;
 
     for (let i = 0; i < json.length; i++)
@@ -116,8 +117,10 @@ export async function writeCacheBytes(writable: FileSystemWritableFileStream, by
 }
 
 async function writePieces(writable: FileSystemWritableFileStream, bytes: Uint8Array | Blob | LibraryBytes_T): Promise<void> {
+    const limit = 4 * 1024 * 1024;
+    // WebKit can write a view's entire backing buffer, including bytes outside the view.
     if ("parts" in bytes) {
-        const buffer = new Uint8Array(Math.min(bytes.byteLength, 4 * 1024 * 1024));
+        const buffer = new Uint8Array(Math.min(bytes.byteLength, limit));
         let used = 0;
 
         for (const part of bytes.parts) {
@@ -137,17 +140,20 @@ async function writePieces(writable: FileSystemWritableFileStream, bytes: Uint8A
             }
         }
 
-        if (used) await writable.write(buffer.subarray(0, used));
+        if (used) await writable.write(buffer.slice(0, used));
         return;
     }
 
     if (bytes instanceof Blob) {
-        for (let offset = 0; offset < bytes.size; offset += 4 * 1024 * 1024)
-            await writable.write(await bytes.slice(offset, offset + 4 * 1024 * 1024).arrayBuffer());
+        for (let offset = 0; offset < bytes.size; offset += limit)
+            await writable.write(await bytes.slice(offset, offset + limit).arrayBuffer());
         return;
     }
 
-    await writable.write(bytes as FileSystemWriteChunkType);
+    for (let offset = 0; offset < bytes.byteLength; offset += limit) {
+        const part = bytes.subarray(offset, offset + limit);
+        await writable.write(part.byteLength === part.buffer.byteLength && part.buffer instanceof ArrayBuffer ? part.buffer : new Uint8Array(part));
+    }
 }
 
 function hashPackageSettings(settings: LoadSettings_T): string {

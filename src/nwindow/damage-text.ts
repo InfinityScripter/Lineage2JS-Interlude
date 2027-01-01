@@ -1,3 +1,4 @@
+import { useRussian } from "../preferences";
 import "../../style/damage.scss";
 import type NDomLayer from "./ndom";
 import SystemMessage_T from "./system-message";
@@ -36,7 +37,7 @@ export class DamageText { // Our own addition: the numbers of a fight rise over 
     public showLevel(level: number) {
         const element = this.append(`Level ${level}`, "level-text", 5000);
 
-        if (PROFESSION_LEVELS.includes(level)) element.appendChild(document.createElement("div")).textContent = "Доступна новая профессия: Class Master стоит в городе рядом с баффером";
+        if (PROFESSION_LEVELS.includes(level)) element.appendChild(document.createElement("div")).textContent = useRussian() ? "Доступна новая профессия: Class Master стоит в городе рядом с баффером" : "New profession available: the Class Master stands in town next to the buffer";
     }
 
     protected show(place: Place_T, text: string, kind: string, x = LANES[this.lane++ % LANES.length], y = 0) {

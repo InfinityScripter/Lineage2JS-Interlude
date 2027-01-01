@@ -214,7 +214,8 @@ export class NetworkCombat {
 
         if (caster && caster.objectId === this.network.actors.userId) {
             this.groundSkillId = 0;
-            this.network.ui.setSkillCoolTime(id, Math.trunc(reuseDelay / 1000), Math.trunc(reuseDelay / 1000)); // OnReceiveMagicSkillUse 0x7505a2 / 0x750690.
+            const reuseSeconds = Math.max(0, reuseDelay) / 1000;
+            this.network.ui.setSkillCoolTime(id, reuseSeconds, reuseSeconds);
             this.network.plugins.onSkillReuse(id, reuseDelay);
             if (id !== FISHING) this.network.plugins.onSkillConfirmed(id);
         }
@@ -823,6 +824,27 @@ export class NetworkCombat {
             const object = this.network.actors.objects.get(id);
             if (!object || object.isDead || object.isRemoved || now - attack.time > 15000) this.incomingAttacks.delete(id);
         }
+    }
+
+    public getNearestAttacker(radius: number): NetObject_T { // the monster hitting the player or the pet
+        const { userId, objects } = this.network.actors, player = objects.get(userId);
+        let nearest: NetObject_T = null, reach = radius;
+
+        if (!player?.actor) return null;
+        this.pruneIncomingAttacks();
+        for (const id of this.incomingAttacks.keys()) {
+            const object = objects.get(id);
+
+            if (object.kind !== "npc" || !object.isAttackable || !object.actor) continue;
+
+            const distance = object.actor.position.distanceTo(player.actor.position);
+
+            if (distance >= reach) continue;
+            nearest = object;
+            reach = distance;
+        }
+
+        return nearest;
     }
 
     public getServitorCombatState() {

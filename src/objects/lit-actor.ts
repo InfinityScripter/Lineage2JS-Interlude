@@ -24,6 +24,7 @@ const arrBakedHardwareLights = Array.from({ length: NUM_ACTOR_LIGHTS }, () => ({
 const arrPermeatingLights: string[] = [];
 const tmpHardwareBox = new Box3();
 
+type VertexElements_T = Uint8Array | Uint16Array | Uint32Array;
 type AugmentedLight_T = { light: string, flags: Uint8Array, vertexRangeStart?: number, vertexRangeEnd?: number, flagsOffset?: number, instance?: DynamicLight };
 type LightSets_T = { all: AugmentedLight_T[], staticScene: AugmentedLight_T[], staticEnv: AugmentedLight_T[], dynamicScene: AugmentedLight_T[], dynamicEnv: AugmentedLight_T[] };
 
@@ -77,7 +78,7 @@ export class LitActorMesh extends GameMesh {
     public actorRangeIgnored?: boolean;
 
     public needsRelightPass?: boolean; // set by zone-object.ts when a batch element's visibility flips
-    protected vertexToElement?: Uint32Array;
+    protected vertexToElement?: VertexElements_T;
 
     public constructor(props: { geometry: THREE.BufferGeometry, materials: THREE.Material | THREE.Material[], lightInfo?: MeshLight_T, scaledGlow: number, isSunAffected?: boolean, isSpecialLit?: boolean, permeatingLights?: string[], forcedRegionTag?: string, forcedRegion?: number, ambient?: { glow: number, vector: number[], isUnlit: boolean, hardwareLighting?: boolean } }) {
         super(props.geometry, props.materials);
@@ -126,7 +127,7 @@ export class LitActorMesh extends GameMesh {
         }
     }
 
-    public setPerActorAmbient(perActorAmbient: any[]) {
+    public setPerActorAmbient(perActorAmbient: any[], brightness: number) {
         this.perActorAmbient = perActorAmbient;
 
         const attrSunAffected = this.geometry.getAttribute("sunAffected");
@@ -139,7 +140,11 @@ export class LitActorMesh extends GameMesh {
             if (actor.isSunAffected)
                 arrSunAffected.fill(255, actor.startVertex, actor.startVertex + actor.count);
 
-        if (perActorAmbient.some(actor => actor.hardware)) this.geometry.setAttribute("hardwareSun", new BufferAttribute(new Float32Array(arrSunAffected.length), 1).setUsage(DynamicDrawUsage));
+        if (perActorAmbient.some(actor => actor.hardware)) {
+            // The sector's brightness is fixed at load time. Each vertex receives either that value or zero.
+            const SunArray = Number.isInteger(brightness) && brightness >= 0 && brightness <= 255 ? Uint8Array : Float32Array;
+            this.geometry.setAttribute("hardwareSun", new BufferAttribute(new SunArray(arrSunAffected.length), 1).setUsage(DynamicDrawUsage));
+        }
     }
 
     protected perVertexGlow?: Float32Array;
@@ -169,9 +174,10 @@ export class LitActorMesh extends GameMesh {
         return this.perVertexGlow;
     }
 
-    protected getVertexToElement(perActorAmbient: { startVertex: number, count: number }[], vertexCount: number): Uint32Array {
+    protected getVertexToElement(perActorAmbient: { startVertex: number, count: number }[], vertexCount: number): VertexElements_T {
         if (!this.vertexToElement || this.vertexToElement.length !== vertexCount) {
-            const arr = new Uint32Array(vertexCount);
+            const ArrayType = perActorAmbient.length <= 256 ? Uint8Array : perActorAmbient.length <= 65536 ? Uint16Array : Uint32Array;
+            const arr = new ArrayType(vertexCount);
 
             for (let ei = 0; ei < perActorAmbient.length; ei++) {
                 const { startVertex, count } = perActorAmbient[ei];
@@ -184,7 +190,7 @@ export class LitActorMesh extends GameMesh {
         return this.vertexToElement;
     }
 
-    protected computeLighting(_sector: SectorObject, lights: AugmentedLight_T[], target: Uint8ClampedArray, multiplier: number, elemVisibility?: Uint8Array, vertexToElement?: Uint32Array, color?: ColorByte) {
+    protected computeLighting(_sector: SectorObject, lights: AugmentedLight_T[], target: Uint8ClampedArray, multiplier: number, elemVisibility?: Uint8Array, vertexToElement?: VertexElements_T, color?: ColorByte) {
         if (lights.length === 0) return;
 
         const attrPositions = this.geometry.getAttribute("position");
@@ -237,7 +243,7 @@ export class LitActorMesh extends GameMesh {
 
             if (!attrHardwareSun) return;
 
-            const arrHardwareSun = attrHardwareSun.array as Float32Array;
+            const arrHardwareSun = attrHardwareSun.array as Uint8Array | Float32Array;
 
             for (const actor of perActorAmbient) {
                 if (!actor.hardware || actor.ambient.isUnlit) continue;
@@ -346,8 +352,11 @@ export class LitActorMesh extends GameMesh {
 
     public releaseLighting(): void {
         this.cancelPendingLighting();
-        this.vertexLighting?.dispose();
-        this.vertexLighting = undefined;
+        if (this.vertexLighting) {
+            this.geometry.setAttribute("lighting", this.lightingAttribute);
+            this.vertexLighting.dispose();
+            this.vertexLighting = undefined;
+        }
         this.lightSets = undefined;
         this.pendingLightSets = undefined;
         this.staticLightingCache = undefined;
@@ -480,7 +489,7 @@ export class LitActorMesh extends GameMesh {
             staticCacheDirty = true;
         }
 
-        if (!staticCacheDirty && !anyDynamicLightNeedsUpdate && !this.needsRelightPass) return;
+        if (!staticCacheDirty && !anyDynamicLightNeedsUpdate && !this.needsRelightPass && !this.vertexLighting?.isBuilding()) return;
 
         const perActorAmbientForFilter = this.perActorAmbient as { startVertex: number, count: number }[] | undefined;
         const canFilterByVisibility = !!this.elemVisibility && !!perActorAmbientForFilter;
@@ -610,7 +619,8 @@ export class LitActorMesh extends GameMesh {
             }
         } else colorArray.set(this.staticLightingCache!);
 
-        const vertexToElement = canFilterByVisibility ? this.getVertexToElement(perActorAmbientForFilter!, colorArray.length / 3) : undefined;
+        const vertexToElement = canFilterByVisibility && (dynamicScene.length || dynamicEnv.length)
+            ? this.getVertexToElement(perActorAmbientForFilter!, colorArray.length / 3) : undefined;
 
         if (dynamicScene.length > 0) this.computeLighting(sector, dynamicScene, colorArray, 1.0, filterVisibility, vertexToElement);
         if (dynamicEnv.length > 0) env.getBaseColorPlaneStaticMeshSunLight(tmpEnvColor);

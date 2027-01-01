@@ -1,14 +1,17 @@
-import { preferences } from "../preferences";
+import { preferences, useRussian } from "../preferences";
+import { isTouchMode } from "../touch/touch-mode";
 import { createEnchantLabel, getEnchantColor } from "./enchant-label";
 import getCrystalGradeSymbol from "./item-symbol";
 import NDomLayer, { NDOM_SCROLL_TEXTURES, type NDomButton_T, type NDomScrollPane_T } from "./ndom";
 import { DigitFont_T, FontType_T } from "./nwindow-canvas";
 import { ItemConsumeType_T, ItemEtcType_T, ItemWeaponType_T, ItemArmorType_T, CrystalGrade_T, type ItemInfo_T } from "../assets/decode-worker/decode-protocol";
 import { InventoryChange_T, ItemType2_T, type HennaStatus_T } from "../network/game-packets";
-import NCTooltip, { TEX_TOOLTIP_SLICES } from "./nc-tooltip";
+import NCTooltip, { fitTooltip, TEX_TOOLTIP_SLICES } from "./nc-tooltip";
 import { SKIN_SLOTS } from "./skin-textures";
 import SysString_T from "./sys-string";
 import NCItemSearch from "./nc-item-search";
+import NCWeaponLook from "./nc-weapon-look";
+import { bladeKind, type BladeKind_T } from "../objects/weapon-model";
 import NWindowStyle from "./nwindow-style";
 import { hasTouchLayout, isFingerAway, isHovered } from "../touch/touch-mode";
 
@@ -37,6 +40,9 @@ const TEX_ADENA = "L2UI.WindowIcon.WindowIconAdena";
 const TEX_WEIGHT = "L2UI.WindowIcon.Weight";
 const TEX_TRASH = "L2UI_CH3.InventoryWnd.Inventory_trash";
 const TEX_CRYSTAL = "L2UI_CH3.InventoryWnd.Inventory_recipe";
+const TEX_UP = "L2UI_CH3.Button.UpButton";
+const TEX_DOWN = "L2UI_CH3.Button.DownButton";
+const HEIGHT = 401, BAG_HEIGHT = 139, ROW_HEIGHT = 35, EXTRA_ROWS = 8, MENU_HEIGHT = 76;
 const arrWeightBars = [1, 2, 3, 4, 5].map(index => `L2UI_CH3.PlayerStatusWnd.PS_weightbar${index}`);
 const arrTooltipSlices = Array.from({ length: 9 }, (_, i) => `L2UI_ch3.Tooltip.Tooltip${i + 1}`);
 const arrWeaponPAtk = [[0, 2, 3, 3, 4, 5], [0, 2, 4, 4, 5, 6], [0, 4, 6, 6, 8, 10]]; // 0x100741b0: one-handed 0x101af218, two-handed 0x101af248, bow 0x101af278.
@@ -83,8 +89,8 @@ export enum InventoryEquipmentSlot_T { // cells of the Interlude window by place
 export type InventoryEntry_T = { objectId: number, itemId: number, name: string, icon: string, count: number, enchant: number, itemClass: number, bodyPart: number, slot: number, isQuest: boolean, isMoney: boolean, info: ItemInfo_T, customType1?: number, customType2?: number, maxCount?: number, augmentationId?: number, mana?: number };
 type ItemLine_T = { label: string, value: string, color?: number, isGap?: boolean };
 type SetLine_T = { text: string, color: number, isWrapped: boolean };
-type ItemTooltip_T = { item: InventoryEntry_T, isDetailed: boolean, context: ItemTooltipContext_T, price: number, flags: ItemTooltipFlags_T, width: number, height: number };
-type InventoryInput_T = { pressed: number, hovered: number, selected: number, isArmed: boolean, isReleaseBlocked: boolean };
+type ItemTooltip_T = { item: InventoryEntry_T, isDetailed: boolean, context: ItemTooltipContext_T, price: number, flags: ItemTooltipFlags_T, comparing: boolean, width: number, height: number };
+type InventoryInput_T = { pressed: number, hovered: number };
 
 export enum ItemTooltipContext_T { None = 0, HideEnchant = 0x1, HideCount = 0x2, Price = 0x4, UnitPrice = 0x8, ManufacturingCost = 0x20, Materials = 0x40, PurchaseLimit = 0x800 }
 export enum ItemTooltipFlags_T { WeightOnly = 0x1, Details = 0x2 }
@@ -107,8 +113,20 @@ function getWeaponTable(weaponType: number, bodyPart: number) { // 0x100741b0 ju
     }
 }
 
+function weaponAttack(item: InventoryEntry_T) {
+    const { info } = item, table = getWeaponTable(info.weaponType, item.bodyPart), enchant = getWeaponEnchant(item.enchant);
+    return {
+        physical: Math.trunc((table < 0 ? 0 : arrWeaponPAtk[table][info.crystalType]) * enchant + info.pAtk),
+        magic: Math.trunc((table < 0 ? 0 : arrWeaponMAtk[info.crystalType]) * enchant + info.mAtk)
+    };
+}
+
+function defence(item: InventoryEntry_T, base: number) {
+    return Math.trunc(arrDefenceBonus[item.info.crystalType] * getArmorEnchant(item.enchant) + base);
+}
+
 export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 0x10099a60, OnPaint 0x10095870.
-    public static getTextures(): string[] { return [TEX_BACK, TEX_SORT, TEX_SORT_DOWN, TEX_TAB, TEX_TAB_SELECTED, `${TEX_TAB}_over`, TEX_OUTLINE, TEX_OUTLINE_DOWN, TEX_FRAME_LEFT, TEX_FRAME_MID, TEX_FRAME_RIGHT, TEX_CLOSE, TEX_CLOSE_DOWN, TEX_MINIMIZE, TEX_MINIMIZE_DOWN, TEX_FOLDED, TEX_CAPTION, TEX_ADENA, TEX_WEIGHT, TEX_TRASH, `${TEX_TRASH}_drag`, TEX_CRYSTAL, `${TEX_CRYSTAL}_drag`, TEX_SELECTED, TEX_DUAL, TEX_HENNA, TEX_DISABLED, ...arrWeightBars, ...arrTooltipSlices, ...TEX_TOOLTIP_SLICES, "L2UI.NWindow.Number", ...NCItemSearch.getTextures(), ...NDOM_SCROLL_TEXTURES]; }
+    public static getTextures(): string[] { return [TEX_BACK, TEX_SORT, TEX_SORT_DOWN, TEX_TAB, TEX_TAB_SELECTED, `${TEX_TAB}_over`, TEX_OUTLINE, TEX_OUTLINE_DOWN, TEX_FRAME_LEFT, TEX_FRAME_MID, TEX_FRAME_RIGHT, TEX_CLOSE, TEX_CLOSE_DOWN, TEX_MINIMIZE, TEX_MINIMIZE_DOWN, TEX_FOLDED, TEX_CAPTION, TEX_ADENA, TEX_WEIGHT, TEX_TRASH, `${TEX_TRASH}_drag`, TEX_CRYSTAL, `${TEX_CRYSTAL}_drag`, TEX_SELECTED, TEX_DUAL, TEX_HENNA, TEX_DISABLED, TEX_UP, TEX_DOWN, ...arrWeightBars, ...arrTooltipSlices, ...TEX_TOOLTIP_SLICES, "L2UI.NWindow.Number", ...NCItemSearch.getTextures(), ...NDOM_SCROLL_TEXTURES]; }
 
     public readonly element: HTMLDivElement;
     public onUse: (item: InventoryEntry_T, isRight: boolean) => void = null;
@@ -120,6 +138,7 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
     public onDropItem: (objectId: number, clientX: number, clientY: number, item: InventoryEntry_T) => boolean = null;
     public onHideBag: (owner: HTMLElement) => void = null;
     protected readonly layer: NDomLayer;
+    protected readonly frame: HTMLDivElement;
     protected readonly folded: HTMLDivElement;
     protected readonly caption: HTMLDivElement;
     protected readonly foldedCaptionBack: HTMLDivElement;
@@ -133,6 +152,7 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
     protected hennaGeneration = 0;
     protected readonly hennaTooltip = new NCTooltip();
     protected readonly arrBags: NDomScrollPane_T[] = [];
+    protected getBagRows() { return (this.search.isOpen() ? 3 : 4) + this.extraRows; }
     protected getBag() { return this.arrBags[Number(this.isQuest)]; }
     protected readonly adena: HTMLDivElement;
     protected readonly count: HTMLDivElement;
@@ -153,22 +173,29 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
     protected tooltipInfo: ItemTooltip_T = null;
     protected readonly selection = new Map<HTMLElement, number>();
     protected readonly frames = new Map<number, HTMLDivElement[]>();
-    protected readonly arrInput: InventoryInput_T[] = Array.from({ length: 3 }, () => ({ pressed: -1, hovered: -1, selected: -1, isArmed: false, isReleaseBlocked: false }));
+    protected readonly arrInput: InventoryInput_T[] = Array.from({ length: 3 }, () => ({ pressed: -1, hovered: -1 }));
     protected heldSource = -1;
     protected cursorSource = -1;
     protected readonly search: NCItemSearch;
+    protected readonly look: NCWeaponLook;
     protected readonly sortButton: NDomButton_T;
+    protected readonly sizeButton: NDomButton_T;
+    protected readonly arrRowTiles: HTMLDivElement[];
+    protected extraRows = 0;
 
-    public constructor(layer: NDomLayer) {
+    public constructor(layer: NDomLayer, onLookChange?: (kind: BladeKind_T) => void) {
         this.layer = layer;
-        this.element = layer.createWindow(0, 0, 256, 401);
+        this.element = layer.createWindow(0, 0, 256, HEIGHT);
         this.element.hidden = true;
         this.element.tabIndex = -1;
         this.element.setAttribute("role", "dialog");
         this.element.setAttribute("aria-label", layer.getManager().getSysString(SysString_T.Inventory));
-        layer.tile(this.element, 0, 20, 256, 381, 0, 0, 256, 381, TEX_BACK);
+        layer.tile(this.element, 0, 20, 256, 274, 0, 0, 256, 274, TEX_BACK);
+        this.arrRowTiles = Array.from({ length: EXTRA_ROWS }, (_, i) => layer.tile(this.element, 0, 294 + i * ROW_HEIGHT, 256, ROW_HEIGHT, 0, 239, 256, ROW_HEIGHT, TEX_BACK));
+        this.arrRowTiles.forEach(tile => { tile.hidden = true; });
+        const backBottom = layer.tile(this.element, 0, 294, 256, 107, 0, 274, 256, 107, TEX_BACK);
 
-        const frame = layer.createWindow(0, 0, 256, 20, this.element);
+        const frame = this.frame = layer.createWindow(0, 0, 256, 20, this.element);
 
         frame.classList.add("ndom-drag");
         layer.tile(frame, 0, 0, 16, 20, 0, 0, 16, 20, TEX_FRAME_LEFT);
@@ -255,7 +282,7 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
         this.equipment.tabIndex = -1;
         this.henna = layer.createWindow(223, 39, 26, 80, this.element);
         [false, true].forEach(isQuest => {
-            const bag = layer.scrollPane(this.element, 9, 189, 236, 139, 35); // NCInvenItemWnd on NCScrollWnd, 6x4 grid of 37x35 cells.
+            const bag = layer.scrollPane(this.element, 9, 189, 236, BAG_HEIGHT, ROW_HEIGHT); // NCInvenItemWnd on NCScrollWnd, 6x4 grid of 37x35 cells.
 
             bag.hidden = isQuest;
             bag.tabIndex = -1;
@@ -269,20 +296,23 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
                 this.getBag().hidden = false;
                 this.getBag().focus();
                 this.paintTabs();
+                if (this.search.isOpen()) this.search.refresh();
             };
             const label = layer.getManager().getSysString(id);
             const tab = layer.tab(this.element, 12 + index * 95, 159, 94, 23, TEX_TAB, TEX_TAB_SELECTED, label, null, select);
 
             this.tabs.push(tab);
         });
-        layer.tile(this.element, 98, 355, 16, 12, 0, 0, 16, 12, TEX_ADENA);
+        const adenaIcon = layer.tile(this.element, 98, 355, 16, 12, 0, 0, 16, 12, TEX_ADENA);
+
         this.adena = layer.text(this.element, "0", NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 199, 356);
         this.adena.style.pointerEvents = "auto";
         layer.tooltip(this.element, this.adena, () => layer.getManager().getAdenaText(Number(this.adena.dataset.value)));
         this.count = layer.text(this.element, "", NWindowStyle.VALUE_COLOR, FontType_T.SMALL, 0, 162);
-        layer.tile(this.element, 98, 372, 16, 12, 0, 0, 16, 12, TEX_WEIGHT);
-        this.sortButton = layer.button(this.element, 52, 359, 42, 19, TEX_SORT, TEX_SORT_DOWN, null, "Sort", () => this.sortItems());
-        layer.tooltip(this.element, this.sortButton, "Weapons, armor, jewels, then the rest by kind. Ctrl+F searches by name");
+        const weightIcon = layer.tile(this.element, 98, 372, 16, 12, 0, 0, 16, 12, TEX_WEIGHT);
+
+        this.sortButton = layer.button(this.element, 52, 359, 42, 19, TEX_SORT, TEX_SORT_DOWN, null, useRussian() ? "Сорт." : "Sort", () => this.sortItems());
+        layer.tooltip(this.element, this.sortButton, useRussian() ? "Оружие, броня, бижутерия, затем остальное по видам. Ctrl+F ищет по названию" : "Weapons, armor, jewels, then the rest by kind. Ctrl+F searches by name");
 
         const weight = layer.createWindow(117, 372, 85, 12, this.element); // NCInvenWeightWnd at (117, 372, 85, 12), OnPaint 0x10095630.
 
@@ -299,17 +329,35 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
             if (event.button === 0) layer.getManager().playButtonSound(true);
         }));
         this.setWeight(0, 0);
+        this.sizeButton = layer.button(this.element, 119, 331, 15, 15, TEX_DOWN, TEX_DOWN, null, null, () => {
+            preferences.setItem("tallBag", String(!this.extraRows));
+            this.fitBag();
+            this.place(parseFloat(this.element.style.left), this.liftBag(parseFloat(this.element.style.top)));
+        });
+        layer.tooltip(this.element, this.sizeButton, () => this.extraRows ? useRussian() ? "Вернуть обычный размер" : "Original size" : useRussian() ? "Показать больше предметов" : "Show more items");
+        this.sizeButton.hidden = true;
+        for (const element of [backBottom, adenaIcon, this.adena, weightIcon, this.sortButton, weight, this.crystal, this.trash, this.sizeButton]) element.classList.add("ndom-bag-footer");
 
         this.tooltip = layer.createWindow(0, 0, 0, 0);
         this.tooltip.classList.add("ndom-opaque", "ndom-tooltip");
         this.tooltip.hidden = true;
 
         this.search = new NCItemSearch(layer, this.element, this.arrBags, () => {
+            if (this.search.isOpen()) this.look?.close();
             this.endDrag();
-            this.heldSource = -1;
-            this.arrInput.forEach(input => { input.pressed = input.hovered = -1; input.isArmed = false; });
+            this.arrInput.forEach(input => { input.pressed = input.hovered = -1; });
             this.tooltip.hidden = true;
         });
+        if (onLookChange) {
+            this.look = new NCWeaponLook(layer, this.element, () => {
+                this.endDrag();
+                this.tooltip.hidden = true;
+                this.search.close(false);
+                const weapon = this.items.find(item => item.slot === InventoryEquipmentSlot_T.RightHand && item.bodyPart === SLOT_R_HAND);
+                return bladeKind(weapon?.info.weaponType);
+            }, onLookChange);
+            layer.place(this.search.button, 147, 1, 60, 28);
+        } else layer.place(this.search.button, 116, 1, 73, 28);
 
         [this.arrBags[0], this.arrBags[1], this.equipment].forEach((pane, source) => {
             pane.addEventListener("mousedown", event => {
@@ -318,7 +366,6 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
                 event.preventDefault();
                 pane.focus();
                 this.pressItem(source, event);
-                if (event.button === 0) this.heldSource = source;
             });
             pane.addEventListener("mousemove", event => {
                 if (!this.admitsInput(source, event.target as Node)) { this.hideTooltip(); return; }
@@ -337,20 +384,18 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
             this.moveItem(source, event);
         }, true);
         window.addEventListener("mouseup", event => {
-            if (event.button !== 0 || this.element.hidden) return;
+            const source = this.heldSource;
 
-            const source = this.arrInput.findIndex((_input, index) => !this.getInputPane(index).hidden && document.activeElement === this.getInputPane(index));
+            if (event.button !== 0 || source < 0) return;
 
-            this.heldSource = -1;
             this.endDrag();
-            if (source < 0) return;
+            if (this.element.hidden || this.getInputPane(source).hidden || document.activeElement !== this.getInputPane(source)) return;
 
-            const input = this.arrInput[source], item = this.getPressedItem(source);
-
-            if (item && input.isArmed && !input.isReleaseBlocked) this.dropItem(item, event);
-            if (source < 2 && item) input.isReleaseBlocked = false;
-            input.isArmed = false;
+            const item = this.getPressedItem(source);
+            if (item) this.dropItem(item, event);
         }, true);
+        window.addEventListener("pointercancel", () => this.endDrag());
+        window.addEventListener("blur", () => this.endDrag());
     }
 
     public setDwarvenCraft(hasDwarvenCraft: boolean) {
@@ -435,7 +480,25 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
         this.paintItems();
     }
 
-    public placeOnScreen(width: number, height: number) { this.layer.place(this.element, width - 302, Math.trunc(height * 0.5 - 252)); }
+    protected getBottom() { return this.layer.getManager().canvas.height - (isTouchMode() ? 0 : MENU_HEIGHT); }
+    protected liftBag(y: number) { return this.extraRows ? Math.max(0, Math.min(y, this.getBottom() - parseFloat(this.element.style.height))) : y; }
+
+    protected fitBag() { // Our own taller bag: the last row of the original picture repeats while the screen has room.
+        const room = Math.max(0, Math.min(EXTRA_ROWS, Math.trunc((this.getBottom() - HEIGHT) / ROW_HEIGHT)));
+
+        this.extraRows = preferences.getItem("tallBag") === "true" ? room : 0;
+        this.sizeButton.hidden = !room;
+        this.sizeButton.setTextures(this.extraRows ? TEX_UP : TEX_DOWN, this.extraRows ? TEX_UP : TEX_DOWN);
+        this.arrRowTiles.forEach((tile, i) => { tile.hidden = i >= this.extraRows; });
+        this.element.style.height = `${HEIGHT + this.extraRows * ROW_HEIGHT}px`;
+        this.element.style.setProperty("--bag-extra", `${this.extraRows * ROW_HEIGHT}px`);
+        this.search.setHeight(BAG_HEIGHT + this.extraRows * ROW_HEIGHT);
+    }
+
+    public placeOnScreen(width: number, height: number) {
+        this.fitBag();
+        this.layer.place(this.element, width - 302, this.liftBag(Math.trunc(height * 0.5 - 252)));
+    }
 
     protected place(x: number, y: number) {
         this.layer.place(this.element, x, y);
@@ -529,6 +592,8 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
     }
 
     protected hideBags() { // NWindow 0x1002e330 / 0x1001e980.
+        this.look?.close();
+        this.endDrag();
         this.arrBags.forEach(bag => {
             if (this.onHideBag) this.onHideBag(bag);
             bag.hidden = true;
@@ -592,6 +657,7 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
         const shouldRestoreOrder = isFull && !this.isOrderRestored && this.orderKey !== null;
 
         if (isFull) {
+            this.endDrag();
             this.selection.clear();
             for (let source = 0; source < this.arrBags.length; source++)
                 this.arrInput[source].pressed = this.arrInput[source].hovered = -1;
@@ -608,6 +674,7 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
             order.push(...objectIds);
         });
         this.items = items;
+        this.tooltipInfo = null; // A different piece may now be equipped under the same hovered item.
         if (shouldRestoreOrder) {
             this.restoreOrder();
             this.isOrderRestored = true;
@@ -749,7 +816,7 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
             }
             return -1;
         }
-        const rows = this.search.isOpen() ? 3 : 4;
+        const rows = this.getBagRows();
 
         if (x < 1 || x > 223 || y < 1 || y > rows * 35 + 1) return -1;
 
@@ -765,67 +832,43 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
     protected getEquipSlot(item: InventoryEntry_T) { return item.bodyPart === SLOT_LR_HAND ? InventoryEquipmentSlot_T.RightHand : item.bodyPart === SLOT_FULL_ARMOR || item.bodyPart === SLOT_ALLDRESS ? InventoryEquipmentSlot_T.Chest : item.slot; }
     protected getInputItem(source: number, index: number) {
         if (index < 0) return null;
-        if (source === 2) return this.items.find(item => item.slot >= 0 && this.getEquipSlot(item) === index);
+        if (source === 2) return this.items.find(item => item.slot >= 0 && this.getEquipSlot(item) === index && this.frames.has(item.objectId));
 
-        const orderIndex = this.search.getIndex(source, index);
-        let objectId = this.arrBagOrder[source][orderIndex];
+        // paintItems skips icons while their textures load. Only a drawn cell can be used.
+        const button = this.arrBags[source].content.children[this.search.getIndex(source, index)] as HTMLElement;
+        if (!button) return null;
 
-        if (this.search.isOpen()) {
-            const button = this.arrBags[source].content.children[orderIndex] as HTMLElement;
-
-            if (!button) return null;
-
-            objectId = Number(button.dataset.objectId);
-        }
-
+        const objectId = Number(button.dataset.objectId);
         return this.items.find(item => item.objectId === objectId && item.slot < 0 && Number(item.isQuest) === source);
     }
-    protected getPressedItem(source: number) { return this.getInputItem(source, this.arrInput[source].pressed); }
+    protected getPressedItem(source: number) {
+        const item = this.getInputItem(source, this.arrInput[source].pressed);
+
+        return item && item.objectId === this.selection.get(this.getInputParent(source)) ? item : null;
+    }
 
     protected pressItem(source: number, event: MouseEvent) {
         const input = this.arrInput[source], parent = this.getInputParent(source), index = this.hitItem(source, event);
 
-        input.pressed = this.getScrolledIndex(source, index);
-        const item = this.getPressedItem(source);
+        this.endDrag();
+        const pressed = this.getScrolledIndex(source, index), item = this.getInputItem(source, pressed);
 
         if (event.button === 2) {
+            input.pressed = -1;
             if (item && this.onUse) this.onUse(item, true);
-            input.isArmed = false;
-            this.endDrag();
             return;
         }
-        if (event.detail === 2) {
-            if (source < 2) input.isArmed = false;
-            if (item && this.onUse) this.onUse(item, false);
+        // Nearby taps and a replacement in the same cell can both have detail === 2.
+        if (event.detail === 2 && item && this.getPressedItem(source) === item) {
+            if (this.onUse) this.onUse(item, false);
             this.select(parent, 0);
-            if (source === 2) input.pressed = -1;
-            else input.isReleaseBlocked = true;
-            input.isArmed = false;
-            this.endDrag();
             return;
         }
+        input.pressed = pressed;
         input.hovered = index;
-        if (source === 2) {
-            const equipped = this.items.filter(entry => entry.slot >= 0);
-
-            input.selected = -1;
-            for (let i = 0; i < equipped.length; i++) {
-                const entry = equipped[i];
-
-                if (entry.bodyPart === SLOT_LR_HAND || entry.bodyPart === SLOT_FULL_ARMOR || entry.bodyPart === SLOT_ALLDRESS) this.select(parent, 0);
-                if (this.getEquipSlot(entry) !== input.pressed) continue;
-
-                this.select(parent, entry.objectId);
-                input.selected = i;
-                break;
-            }
-        } else {
-            if (!item) { this.showInputTooltip(source); return; }
-
-            this.select(parent, item.objectId);
-        }
-        if (event.detail < 3) { // only the third click of a row is idle, a new press can start a drag
-            input.isArmed = true;
+        this.select(parent, item?.objectId || 0);
+        if (item && event.detail < 3) {
+            this.heldSource = source;
             this.layer.getManager().playPickupSound();
         }
         this.showInputTooltip(source);
@@ -835,11 +878,11 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
         const input = this.arrInput[source];
 
         input.hovered = this.hitItem(source, event);
-        if (document.activeElement !== this.getInputPane(source)) return;
+        if (document.activeElement !== this.getInputPane(source) || this.heldSource !== source) return;
 
-        const item = source === 2 ? this.items.filter(entry => entry.slot >= 0)[input.selected] : this.getPressedItem(source);
+        const item = this.getPressedItem(source);
 
-        if (input.isArmed && input.pressed >= 0 && item) {
+        if (item) {
             this.cursorSource = source;
             this.layer.getManager().setCursor(`url(${this.layer.getWrapUrl(item.icon)}) 16 16, default`);
             document.documentElement.classList.add("ndom-item-drag");
@@ -877,11 +920,9 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
     }
 
     protected containsPoint(element: HTMLElement, event: MouseEvent) { // NWindow 0x10093f00 / 0x10093f60, inclusive bounds.
-        const rect = this.element.getBoundingClientRect();
-        const x = this.layer.toUI(event.clientX - rect.left) - parseFloat(element.style.left);
-        const y = this.layer.toUI(event.clientY - rect.top) - parseFloat(element.style.top);
+        const rect = element.getBoundingClientRect();
 
-        return x >= 0 && x <= parseFloat(element.style.width) && y >= 0 && y <= parseFloat(element.style.height);
+        return event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom;
     }
 
     protected updateDragTargets(event: MouseEvent = null) { // NWindow 0x10095410 / 0x10097b44.
@@ -890,6 +931,9 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
     }
 
     protected endDrag() {
+        if (this.heldSource < 0) return;
+
+        this.heldSource = -1;
         this.updateDragTargets();
         if (this.cursorSource < 0) return;
 
@@ -902,20 +946,17 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
         const rect = this.getBag().getBoundingClientRect();
         const x = this.layer.toUI(event.clientX - rect.left) - 1, y = this.layer.toUI(event.clientY - rect.top) - 1;
 
-        const rows = this.search.isOpen() ? 3 : 4;
+        const rows = this.getBagRows();
 
         if (x < 0 || y < 0 || x > 6 * 37 || y > rows * 35) return;
 
-        let index = (Math.trunc(this.getBag().getScroll() / 35) + Math.min(rows - 1, Math.trunc(y / 35))) * 6 + Math.min(5, Math.trunc(x / 37));
-        const order = this.arrBagOrder[Number(this.isQuest)], source = order.indexOf(item.objectId);
+        const cell = (Math.trunc(this.getBag().getScroll() / 35) + Math.min(rows - 1, Math.trunc(y / 35))) * 6 + Math.min(5, Math.trunc(x / 37));
+        const tab = Number(this.isQuest), order = this.arrBagOrder[tab], target = this.getInputItem(tab, cell);
 
-        if (this.search.isOpen()) {
-            const target = this.getInputItem(Number(this.isQuest), index);
+        if (!target && this.search.isOpen()) return;
+        const source = order.indexOf(item.objectId), index = target ? order.indexOf(target.objectId) : order.length;
 
-            index = target ? order.indexOf(target.objectId) : order.length;
-        }
-
-        if (source < 0 || source === index) return;
+        if (source < 0 || index < 0 || source === index) return;
 
         order.splice(source, 1);
         order.splice(index, 0, item.objectId);
@@ -1014,7 +1055,6 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
     public getItemLines(item: InventoryEntry_T, context = ItemTooltipContext_T.None, price = 0, isMultiSell = false, flags = ItemTooltipFlags_T.Details): ItemLine_T[] { // 0x10030770 mode 2: 0x10030d1b..0x100317d7.
         const manager = this.layer.getManager(), info = item.info, lines: ItemLine_T[] = [];
         const line = (id: number, value: number | string) => lines.push({ label: manager.getSysString(id), value: String(value) });
-        const defence = (base: number) => Math.trunc(arrDefenceBonus[info.crystalType] * getArmorEnchant(item.enchant) + base);
 
         if (context & ItemTooltipContext_T.Materials) {
             line(SysString_T.NumberOfNeededItems, item.maxCount);
@@ -1042,16 +1082,15 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
         switch (item.itemClass) {
             case ItemType2_T.TYPE2_WEAPON: {
                 const weaponTypes = [0, SysString_T.Sword, SysString_T.Blunt, SysString_T.Dagger, SysString_T.Pole, SysString_T.Fist, SysString_T.Bow, SysString_T.Etc, SysString_T.DoubleBlades];
-                const table = getWeaponTable(info.weaponType, item.bodyPart);
-                const enchant = getWeaponEnchant(item.enchant);
+                const attack = weaponAttack(item);
                 const speed = info.speed < 260 ? SysString_T.VerySlow : info.speed < 309 ? SysString_T.Slow : info.speed < 352 ? SysString_T.AttackSpeedNormal : info.speed < 406 ? SysString_T.Fast : SysString_T.VeryFast; // 0x1006afc0
 
                 if (weaponTypes[info.weaponType]) lines.push({ label: null, value: `${manager.getSysString(weaponTypes[info.weaponType])} / ${this.getSlotName(item)}` }); // 0x1006abe0
 
                 if (!isMultiSell) lines.push({ label: null, value: "", isGap: true }, { label: null, value: manager.getSysString(SysString_T.WeaponSpecifications), color: NWindowStyle.WHITE_COLOR });
 
-                line(SysString_T.PhysicalAttack, Math.trunc((table < 0 ? 0 : arrWeaponPAtk[table][info.crystalType]) * enchant + info.pAtk));
-                line(SysString_T.MagicAttack, Math.trunc((table < 0 ? 0 : arrWeaponMAtk[info.crystalType]) * enchant + info.mAtk));
+                line(SysString_T.PhysicalAttack, attack.physical);
+                line(SysString_T.MagicAttack, attack.magic);
                 line(SysString_T.AttackSpeed, manager.getSysString(speed));
 
                 if (isMultiSell || info.soulshots > 0) line(SysString_T.SoulshotUsed, `X ${info.soulshots}`);
@@ -1073,7 +1112,7 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
             case ItemType2_T.TYPE2_SHIELD_ARMOR:
                 if (item.bodyPart & (SLOT_R_HAND | SLOT_L_HAND)) {
                     if (isMultiSell) lines.push({ label: null, value: this.getSlotName(item) });
-                    line(SysString_T.PhysicalDefense, defence(info.shieldPDef));
+                    line(SysString_T.PhysicalDefense, defence(item, info.shieldPDef));
                     line(SysString_T.DEFRate, info.shieldRate);
                     line(SysString_T.Evasion, info.avoidModify);
                 } else {
@@ -1081,14 +1120,14 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
 
                     if (info.armorType === ItemArmorType_T.Robe) line(SysString_T.MPIncrease, info.mpBonus); // 0x1007d730: armorgrp armor_type 3.
 
-                    line(SysString_T.PhysicalDefense, defence(info.pDef));
+                    line(SysString_T.PhysicalDefense, defence(item, info.pDef));
                 }
 
                 line(SysString_T.Weight, info.weight);
                 break;
             case ItemType2_T.TYPE2_ACCESSORY:
                 lines.push({ label: null, value: this.getSlotName(item) });
-                line(SysString_T.MagicDefense, defence(info.mDef));
+                line(SysString_T.MagicDefense, defence(item, info.mDef));
                 line(SysString_T.Weight, info.weight);
                 break;
             case ItemType2_T.TYPE2_QUEST: lines.push({ label: null, value: this.getSlotName(item) }); break;
@@ -1160,6 +1199,57 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
         }
     }
 
+    private compareGear(item: InventoryEntry_T): ItemLine_T[] {
+        // Only the player's inventory owns an equip handler. GM inspection has its own paperdoll.
+        const part = item.bodyPart;
+        if (!this.onEquip || item.slot >= 0 || !part || item.isQuest || item.info.isArrowOrLure ||
+            item.itemClass < 0 || item.itemClass > ItemType2_T.TYPE2_ACCESSORY || part & (SLOT_HAIRALL | SLOT_HAIR | SLOT_HAIR2 | SLOT_ALLDRESS)) return [];
+
+        const weapon = item.itemClass === ItemType2_T.TYPE2_WEAPON;
+        if (weapon && part !== SLOT_R_HAND && part !== SLOT_LR_HAND) return [];
+        const paired = part === SLOT_EARS || part === SLOT_FINGERS;
+        // Full armor replaces two pieces. Only compare like coverage, never just the chest or legs.
+        const worn = this.items.filter(old => old.slot >= 0 && old.itemClass === item.itemClass && !old.info.isArrowOrLure &&
+            (weapon ? old.slot === InventoryEquipmentSlot_T.RightHand : paired ? old.bodyPart & part : old.bodyPart === part));
+        const conflict = part === SLOT_LR_HAND ? this.items.find(entry => entry.slot === InventoryEquipmentSlot_T.LeftHand && entry.itemClass === ItemType2_T.TYPE2_SHIELD_ARMOR)
+            : part === SLOT_L_HAND ? this.items.find(entry => entry.slot === InventoryEquipmentSlot_T.RightHand && entry.bodyPart === SLOT_LR_HAND) : null;
+        if (!worn.length && !conflict) return [];
+
+        const ru = useRussian(), lines: ItemLine_T[] = [];
+        const delta = (label: string, before: number, after: number) => {
+            const diff = after - before;
+            if (!Number.isFinite(diff)) return;
+            lines.push({ label, value: `${before} → ${after} (${diff > 0 ? "+" : ""}${diff})`,
+                color: diff > 0 ? NWindowStyle.CON_LIGHT_GREEN_COLOR : diff < 0 ? NWindowStyle.CON_LIGHT_RED_COLOR : NWindowStyle.MUTED_LABEL_COLOR });
+        };
+        for (const old of worn) {
+            const right = old.slot === InventoryEquipmentSlot_T.RightFinger || old.slot === InventoryEquipmentSlot_T.RightEar;
+            const side = paired ? (right ? ru ? " справа" : " (R)" : ru ? " слева" : " (L)") : "";
+            const value = (old.enchant ? `+${old.enchant} ` : "") + old.name;
+            lines.push({ label: (ru ? "Надето" : "Equipped") + side, value, color: NWindowStyle.WHITE_COLOR });
+            if (weapon) {
+                const before = weaponAttack(old), after = weaponAttack(item);
+                delta(ru ? "Физ. атака" : "P. Atk.", before.physical, after.physical);
+                delta(ru ? "Маг. атака" : "M. Atk.", before.magic, after.magic);
+            } else if (item.itemClass === ItemType2_T.TYPE2_ACCESSORY) {
+                delta(ru ? "Маг. защита" : "M. Def.", defence(old, old.info.mDef), defence(item, item.info.mDef));
+            } else if (part === SLOT_L_HAND) {
+                delta(ru ? "Защита щита" : "Shield Def.", defence(old, old.info.shieldPDef), defence(item, item.info.shieldPDef));
+                delta(ru ? "Шанс блока" : "Block rate", old.info.shieldRate, item.info.shieldRate);
+            } else {
+                delta(ru ? "Физ. защита" : "P. Def.", defence(old, old.info.pDef), defence(item, item.info.pDef));
+                if (old.info.mpBonus || item.info.mpBonus) delta("MP", old.info.mpBonus, item.info.mpBonus);
+            }
+        }
+        if (conflict) {
+            const label = part === SLOT_LR_HAND ? (ru ? "Снимется" : "Unequips") : (ru ? "Несовместимо" : "Incompatible");
+            lines.push({ label, value: conflict.name, color: NWindowStyle.CON_LIGHT_YELLOW_COLOR });
+        }
+        if ([item, ...worn].some(entry => entry.augmentationId || entry.info.sets.some(set => set.itemIds.length)))
+            lines.push({ label: null, value: ru ? "Без бонусов комплекта и аугментации" : "Excludes set and augmentation bonuses", color: NWindowStyle.MUTED_LABEL_COLOR });
+        return lines;
+    }
+
     public hideTooltip() { this.tooltip.hidden = true; }
 
     public showTooltip(item: InventoryEntry_T, button: HTMLElement, isDetailed = this.selection.get(button.parentElement) === item.objectId, context = ItemTooltipContext_T.None, price = 0, flags = ItemTooltipFlags_T.Details) { // NCItemWnd 0x10020370: simple box 0x10032860, detailed box 0x10032560 once the item is selected.
@@ -1177,10 +1267,12 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
         }
 
         const layer = this.layer, lineHeight = layer.getManager().canvas.getLineHeight();
-        const title = this.getItemTitle(item, context, isDetailed);
-        const titleWidth = this.measureRuns(isDetailed && context & ItemTooltipContext_T.HideEnchant ? this.getItemTitle(item, context) : title);
-        const lines = isDetailed ? this.getItemLines(item, context, price, false, flags) : [];
-        const baseWidth = isDetailed ? Math.max(144, titleWidth) : titleWidth;
+        const lines = flags & ItemTooltipFlags_T.WeightOnly || context & ItemTooltipContext_T.Materials ? [] : this.compareGear(item);
+        const comparing = lines.length > 0;
+        const title = this.getItemTitle(item, context, isDetailed || comparing);
+        const titleWidth = this.measureRuns(!comparing && isDetailed && context & ItemTooltipContext_T.HideEnchant ? this.getItemTitle(item, context) : title);
+        if (isDetailed) lines.push(...this.getItemLines(item, context, price, false, flags));
+        const baseWidth = isDetailed ? Math.max(comparing ? 240 : 144, titleWidth) : titleWidth;
         const width = Math.max(baseWidth, ...lines.map(line => layer.measureText(line.label ? `${line.label} : ${line.value}` : line.value))); // the shadow item line is wider than the first one
         const descriptionText = isDetailed ? item.info.description.replace(/\\n/g, "\n") : "";
         const canvas = layer.getManager().canvas;
@@ -1190,7 +1282,7 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
         const hasTailGap = description.length > 0 && (item.augmentationId > 0 || item.mana >= 0 && item.info.durability > 0);
         let height = lineHeight + lines.reduce((sum, line) => sum + (line.isGap ? TOOLTIP_GAP : lineHeight + 6), hasTailGap ? TOOLTIP_GAP : 0) + setLines.length * (lineHeight + 6);
 
-        if (description.length) height += canvas.wrapText(descriptionText, baseWidth).length * (lineHeight + 6);
+        if (description.length) height += (comparing ? description.length : canvas.wrapText(descriptionText, baseWidth).length) * (lineHeight + 6);
 
         this.tooltip.replaceChildren();
 
@@ -1227,7 +1319,7 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
         if (hasTailGap) y += TOOLTIP_GAP;
         tails.forEach(({ text, color }, index) => layer.text(this.tooltip, text, color, FontType_T.SMALL, 5, y + index * (lineHeight + 6)));
 
-        this.tooltipInfo = { item: { ...item }, isDetailed, context, price, flags, width: w, height: h };
+        this.tooltipInfo = { item: { ...item }, isDetailed, context, price, flags, comparing, width: w, height: h };
         this.placeTooltip(button);
         this.tooltip.style.zIndex = "2147483647";
         this.tooltip.hidden = false;
@@ -1235,12 +1327,8 @@ export class NCInventoryWnd { // NCConsole 0x10060bc2, NCInventoryWnd::OnCreate 
 
     protected placeTooltip(button: HTMLElement) {
         const layer = this.layer, { width: w, height: h, isDetailed } = this.tooltipInfo;
-        const rect = button.getBoundingClientRect(), screenWidth = layer.getManager().canvas.width;
-        let x = layer.toUI(rect.left), y = layer.toUI(rect.top) - h;
-
-        if (x + w > screenWidth) x = screenWidth - w;
-        if (x < 0) x = 0;
-        if (y < 0) y += isDetailed ? h + 32 : h;
+        const rect = button.getBoundingClientRect();
+        const [x, y] = fitTooltip(layer.getManager().canvas, layer.toUI(rect.left), layer.toUI(rect.top), w, h, isDetailed ? 32 : 0);
 
         layer.place(this.tooltip, x, y, w, h);
     }

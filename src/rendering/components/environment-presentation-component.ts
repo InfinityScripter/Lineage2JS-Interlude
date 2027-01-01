@@ -2,6 +2,7 @@ import { Color, Fog, MathUtils } from "three";
 import type { PerspectiveCamera, Scene, Vector3, WebGLRenderer } from "three";
 import type { FogInfoObject, SectorObject, ZoneObject } from "../../objects/zone-object";
 import { ColorByte } from "../../utils/color-byte";
+import { limitTerrainDistance } from "../../touch/touch-mode";
 import GLOBAL_UNIFORMS from "../../materials/global-uniforms";
 import { FogBlendState, interpolateFogInfoColor, interpolateFogInfoSkyColor, interpolateFogInfoHazeColor, interpolateFogInfoCloudColor, interpolateFogInfoHazeColors, type default as L2Environment } from "../l2-env";
 import type SkyRenderer from "../sky-renderer";
@@ -319,6 +320,12 @@ export class EnvironmentPresentationComponent {
             }
 
             skyVisibility = 0;
+        }
+
+        const limit = limitTerrainDistance(presetIndex, targetFogEnd);
+        if (targetFogEnd > limit) {
+            targetFogStart = Math.min(targetFogStart, limit * 0.75);
+            targetFogEnd = limit;
         }
 
         const targetClearColor = targetSkyColor.clone();

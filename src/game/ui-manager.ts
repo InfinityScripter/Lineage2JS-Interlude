@@ -1,4 +1,5 @@
-import { preferences } from "../preferences";
+import { fogPresetKey, preferences } from "../preferences";
+import { isTouchMode } from "../touch/touch-mode";
 import { IEngineComponent } from "./components";
 import type { WorkerMemoryStats_T } from "../assets/decode-worker/decode-protocol";
 import Stats from "../rendering/stats";
@@ -516,12 +517,12 @@ export class UIManager implements IEngineComponent<GameManager> {
         return button;
     }
 
-    public setFogPreset(preset: string) {
+    public setFogPreset(preset: string, save: boolean = true) {
         if (!/^[1-5]$/.test(preset)) throw new Error(`Invalid fog preset '${preset}'.`);
 
         this.fogPreset = preset;
         if (this.fogPresetSelect) this.fogPresetSelect.value = preset;
-        preferences.setItem("fogPreset:*", preset);
+        if (save) preferences.setItem(fogPresetKey(isTouchMode()), preset);
         this.manGame.getComponent("render").needsUpdate = true;
     }
 

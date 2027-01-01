@@ -1,3 +1,4 @@
+import { useRussian } from "../preferences";
 import NCTooltip from "./nc-tooltip";
 import NCStatusWnd from "./nc-status-wnd";
 import type NDomLayer from "./ndom";
@@ -70,7 +71,7 @@ export class NCTargetStatusWnd extends NCStatusWnd { // NCTargetStatusWnd: NCCon
         this.infoButton = layer.button(this.element, 1, 6, 11, 13, TEX_INFO, TEX_INFO, TEX_INFO, null, () => this.toggleExpanded());
         this.hpDigits = layer.digits(this.element, "", NAME_COLOR, DigitFont_T.NORMAL, 0, 0);
         this.hpDigits.style.pointerEvents = "none";
-        this.atlasButton = layer.button(this.element, 0, HEIGHT_COLLAPSED, 60, 20, TEX_ATLAS, TEX_ATLAS_DOWN, null, "Дроп", () => this.onAtlas?.(this.target.npcId));
+        this.atlasButton = layer.button(this.element, 0, HEIGHT_COLLAPSED, 60, 20, TEX_ATLAS, TEX_ATLAS_DOWN, null, useRussian() ? "Дроп" : "Drop", () => this.onAtlas?.(this.target.npcId));
         this.update();
     }
 

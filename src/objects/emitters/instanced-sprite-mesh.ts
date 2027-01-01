@@ -1,6 +1,7 @@
 import { CustomBlending, StreamDrawUsage, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, OneFactor, PlaneGeometry, Vector3, ZeroFactor, type Vector4, type Event, type Camera, type Scene, type WebGLRenderer } from "three";
 import { SpriteBuffers, type SpriteParticles } from "three-wasm/Particles";
 import InstancedParticleMaterial from "../../materials/particle-material/instanced-particle-material";
+import { markParticleUpload } from "./particle-upload";
 
 // shared per-vertex quad data - only instance attributes differ per emitter
 const baseGeometry = new PlaneGeometry(2, 2);
@@ -127,19 +128,13 @@ export class InstancedSpriteMesh extends Mesh<InstancedBufferGeometry, Instanced
         this.renderCount = 0;
         if (count === 0) return;
 
-        this.markUpdated(this.positionAttr, count * 3);
-        this.markUpdated(this.scaleAttr, count * 2);
-        this.markUpdated(this.spinAttr, count);
-        this.markUpdated(this.colorAttr, count * 4);
-        this.markUpdated(this.uvAttr, count * 4);
-        if (this.uvBlendAttr) this.markUpdated(this.uvBlendAttr, count * 3);
-        if (this.directionAttr) this.markUpdated(this.directionAttr, count * 3);
-    }
-
-    protected markUpdated(attribute: InstancedBufferAttribute, count: number) {
-        attribute.clearUpdateRanges();
-        attribute.addUpdateRange(0, count);
-        attribute.needsUpdate = true;
+        markParticleUpload(this.positionAttr, count * 3);
+        markParticleUpload(this.scaleAttr, count * 2);
+        markParticleUpload(this.spinAttr, count);
+        markParticleUpload(this.colorAttr, count * 4);
+        markParticleUpload(this.uvAttr, count * 4);
+        if (this.uvBlendAttr) markParticleUpload(this.uvBlendAttr, count * 3);
+        if (this.directionAttr) markParticleUpload(this.directionAttr, count * 3);
     }
 
     public clearInstances() {

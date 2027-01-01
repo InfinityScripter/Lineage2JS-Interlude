@@ -110,7 +110,13 @@ varying vec3 vSkillLightNormal;
     uniform float globalTimeSeconds;
 #endif
 
-#ifdef USE_SWAY
+#ifdef SWAY_BLOCK_SIZE
+    uniform highp sampler2D swayTable;
+    vec4 readSway(int offset) {
+        int width = textureSize(swayTable, 0).x;
+        return texelFetch(swayTable, ivec2(offset % width, offset / width), 0);
+    }
+#elif defined(USE_SWAY)
     attribute vec4 sway;
 #endif
 
@@ -1097,6 +1103,10 @@ void main() {
         transformed = applyStaticMeshLod(transformed);
     #endif
     #ifdef USE_SWAY
+        #ifdef SWAY_BLOCK_SIZE
+            vec4 sway = readSway(gl_VertexID / SWAY_BLOCK_SIZE);
+            if (sway.y < 0.0) sway = readSway(int(sway.x) + gl_VertexID % SWAY_BLOCK_SIZE);
+        #endif
         float swayPivotZ = sway.x;
         float swayPeriod = sway.y;
         float swayMaxAngle = sway.z;

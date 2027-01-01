@@ -37,14 +37,19 @@ export function findScriptPropertyKey(properties: Map<string, unknown>, name: st
         registerPropertyKeys(properties, base ? (properties as ScriptPropertyMap).ownKeys() : properties.keys());
     }
 
-    const found = cacheKeySpellings.get(name)?.filter(key => properties.has(key));
+    const spellings = cacheKeySpellings.get(name);
+    if (!spellings) return undefined;
 
-    if (!found || found.length < 2) return found?.[0];
-
-    for (const key of properties.keys()) // two spellings in one object: the first one counts
-        if (found.includes(key)) return key;
-
-    return undefined;
+    let found: string | undefined;
+    for (let i = 0; i < spellings.length; i++) {
+        const spelling = spellings[i];
+        if (!properties.has(spelling)) continue;
+        if (found === undefined) found = spelling;
+        else { // Two spellings in this object: use its order, not the global registration order.
+            for (const key of properties.keys()) if (spellings.includes(key)) return key;
+        }
+    }
+    return found;
 }
 
 /** Properties of a level actor: about 200 fields, nearly all the same for the whole class. Keeps only the differences from the first actor of the class. */

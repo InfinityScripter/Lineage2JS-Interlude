@@ -1,4 +1,5 @@
 import { PrivateStoreType_T } from "../network/game-packets";
+import { useRussian } from "../preferences";
 import type NDomLayer from "./ndom";
 import NCFrameCtrl from "./nc-frame-ctrl";
 
@@ -7,17 +8,17 @@ export type NearStore_T = { objectId: number, type: PrivateStoreType_T, message:
 const WIDTH = 340;
 const HEIGHT = 380;
 const REFRESH_TIME = 500;
-const KINDS: { [type: number]: string } = {
-    [PrivateStoreType_T.STORE_PRIVATE_SELL]: "Продаёт",
-    [PrivateStoreType_T.STORE_PRIVATE_PACKAGE_SELL]: "Набор",
-    [PrivateStoreType_T.STORE_PRIVATE_BUY]: "Скупает",
-    [PrivateStoreType_T.STORE_PRIVATE_MANUFACTURE]: "Мастер"
+const KINDS: { [type: number]: [string, string] } = {
+    [PrivateStoreType_T.STORE_PRIVATE_SELL]: ["Продаёт", "Selling"],
+    [PrivateStoreType_T.STORE_PRIVATE_PACKAGE_SELL]: ["Набор", "Package"],
+    [PrivateStoreType_T.STORE_PRIVATE_BUY]: ["Скупает", "Buying"],
+    [PrivateStoreType_T.STORE_PRIVATE_MANUFACTURE]: ["Мастер", "Crafting"]
 };
-const FILTERS: [string, PrivateStoreType_T[]][] = [
-    ["Все", []],
-    ["Продают", [PrivateStoreType_T.STORE_PRIVATE_SELL, PrivateStoreType_T.STORE_PRIVATE_PACKAGE_SELL]],
-    ["Скупают", [PrivateStoreType_T.STORE_PRIVATE_BUY]],
-    ["Мастера", [PrivateStoreType_T.STORE_PRIVATE_MANUFACTURE]]
+const FILTERS: [string, string, PrivateStoreType_T[]][] = [
+    ["Все", "All", []],
+    ["Продают", "Selling", [PrivateStoreType_T.STORE_PRIVATE_SELL, PrivateStoreType_T.STORE_PRIVATE_PACKAGE_SELL]],
+    ["Скупают", "Buying", [PrivateStoreType_T.STORE_PRIVATE_BUY]],
+    ["Мастера", "Crafters", [PrivateStoreType_T.STORE_PRIVATE_MANUFACTURE]]
 ];
 
 function createElement(parent: HTMLElement, className: string, text = "", tag = "div") {
@@ -38,6 +39,7 @@ export class NCStoresWnd { // Our own window: the signs of all private stores in
     protected readonly search: HTMLInputElement;
     protected readonly buttons: HTMLElement[];
     protected readonly list: HTMLElement;
+    protected readonly ru = useRussian();
     protected filter = 0;
     protected shown = "";
     protected rows = new Map<number, HTMLElement>();
@@ -46,12 +48,12 @@ export class NCStoresWnd { // Our own window: the signs of all private stores in
     public constructor(protected readonly layer: NDomLayer) {
         this.element = layer.createWindow(0, 0, WIDTH, HEIGHT);
         this.element.hidden = true;
-        NCFrameCtrl.createDOM(layer, this.element, WIDTH, "Лавки рядом", false, () => this.setVisible(false));
+        NCFrameCtrl.createDOM(layer, this.element, WIDTH, this.ru ? "Лавки рядом" : "Stores nearby", false, () => this.setVisible(false));
 
         const body = createElement(this.element, "atlas stores");
 
         this.search = createElement(body, "atlas-search", "", "input") as HTMLInputElement;
-        this.search.placeholder = "Слово с вывески или имя";
+        this.search.placeholder = this.ru ? "Слово с вывески или имя" : "Sign text or name";
         this.search.spellcheck = false;
         this.search.addEventListener("input", () => this.refresh());
         this.search.addEventListener("keydown", event => { if (event.key === "Enter") this.search.blur(); });
@@ -59,8 +61,8 @@ export class NCStoresWnd { // Our own window: the signs of all private stores in
 
         const filters = createElement(body, "atlas-filters");
 
-        this.buttons = FILTERS.map(([label], index) => {
-            const button = createElement(filters, "atlas-button", label, "button");
+        this.buttons = FILTERS.map(([ru, en], index) => {
+            const button = createElement(filters, "atlas-button", this.ru ? ru : en, "button");
 
             button.addEventListener("click", () => {
                 layer.getManager().playButtonSound(true);
@@ -86,7 +88,7 @@ export class NCStoresWnd { // Our own window: the signs of all private stores in
     }
 
     protected refresh() {
-        const query = this.search.value.trim().toLowerCase(), types = FILTERS[this.filter][1];
+        const query = this.search.value.trim().toLowerCase(), types = FILTERS[this.filter][2];
         const stores = this.getStores().filter(store => (!types.length || types.includes(store.type)) && `${store.message} ${store.name}`.toLowerCase().includes(query));
         const shown = `${this.filter} ${query}\n${stores.map(store => `${store.objectId} ${store.type} ${store.message}`).sort().join("\n")}`;
 
@@ -106,13 +108,16 @@ export class NCStoresWnd { // Our own window: the signs of all private stores in
             const row = createElement(this.list, "atlas-row", "", "button");
 
             this.rows.set(store.objectId, row);
-            createElement(row, `stores-kind stores-${store.type}`, KINDS[store.type]);
-            createElement(row, "atlas-name", store.message || "без вывески").title = store.message;
+            createElement(row, `stores-kind stores-${store.type}`, KINDS[store.type][Number(!this.ru)]);
+            createElement(row, "atlas-name", store.message || (this.ru ? "без вывески" : "no sign")).title = store.message;
             createElement(row, "atlas-note", store.name);
             row.addEventListener("click", () => this.onSelect(store.objectId));
         }
-        if (!stores.length) createElement(this.list, "atlas-empty", this.search.value.trim() || this.filter ? "Таких лавок рядом нет" : "Лавок рядом нет. Торговцы сидят на площадях городов");
-        else createElement(this.list, "atlas-empty", "Щелчок берёт лавку в цель, второй ведёт к ней");
+        const isFiltered = !!this.search.value.trim() || this.filter > 0;
+        const [ru, en] = stores.length ? ["Щелчок берёт лавку в цель, второй ведёт к ней", "The first click targets a store, the second one walks to it"]
+            : isFiltered ? ["Таких лавок рядом нет", "No such stores nearby"] : ["Лавок рядом нет. Торговцы сидят на площадях городов", "No stores nearby. Traders sit in the town squares"];
+
+        createElement(this.list, "atlas-empty", this.ru ? ru : en);
     }
 }
 

@@ -45,6 +45,7 @@ export type LoadSettings_T = {
     loadStaticModels?: boolean,
     loadStaticModelList?: (number | string)[],
     loadExtendedBoneInfluences?: boolean,
+    loadCharacterLods?: boolean,
     loadEmitters?: boolean,
     loadEmitterList?: { name: string, emitters?: string[] }[],
     loadAudio?: boolean,

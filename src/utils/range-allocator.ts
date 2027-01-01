@@ -43,6 +43,20 @@ export class RangeAllocator {
         }
     }
 
+    // Keep occupied offsets stable and at least one doubling of headroom after trimming.
+    public trim(minimum: number): boolean {
+        const tail = this.arrFree[this.arrFree.length - 1];
+        if (!tail || tail.start + tail.count !== this.capacity) return false;
+
+        let capacity = this.capacity;
+        while (capacity >= 2 * Math.max(1, minimum) && capacity % 2 === 0 && tail.start <= capacity / 4) capacity /= 2;
+        if (capacity === this.capacity) return false;
+
+        tail.count = capacity - tail.start;
+        this.capacity = capacity;
+        return true;
+    }
+
     public grow(capacity: number): void {
         if (capacity <= this.capacity) throw new Error(`Range allocator cannot shrink from ${this.capacity} to ${capacity}.`);
 

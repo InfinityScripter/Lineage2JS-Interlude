@@ -108,7 +108,7 @@ const CHAT_BALLOON_TIME = 6000; // NCConsole 0x1005f070: 1 s timer, the balloon 
 const NETWORK_BOW_RANGE = 2000;
 
 const NPC_SPAWN_CONCURRENCY = 8;
-const TOUCH_SPAWN_CONCURRENCY = 3; // Players and NPCs together: more of them decoded at once take the memory of a phone tab.
+const TOUCH_SPAWN_CONCURRENCY = 1; // Keep one character's temporary meshes and textures in flight on the single touch worker.
 const CHARACTERS_WAIT_MS = 3000; // the rest of a crowded town appears when the player already walks
 
 const tmpNpcSpawnPosition = new Vector3();
@@ -131,7 +131,7 @@ export class NetworkActors {
     public deletedPetId = 0;
     public petInfo: GamePackets.PetStatus_T = { objectId: -1, npcId: -GamePackets.NPC_ID_OFFSET, name: "", x: 0, y: 0, z: 0, statusType: GamePackets.PetStatusType_T.None, curFood: 0, maxFood: 0, curHp: 0, maxHp: 0, curMp: 0, maxMp: 0, field42: 0, level: 0, exp: 0, minExp: 0, nextExp: 0, weight: 0, maxWeight: 0, pAtk: 0, pDef: 0, mAtk: 0, mDef: 0, accuracy: 0, evasion: 0, critical: 0, speed: 0, attackSpeed: 0, castSpeed: 0, field60: 0, isMountable: false, soulshotsUsed: 0, spiritshotsUsed: 0 };
     public npcSpawnCount = 0;
-    public readonly npcSpawnWaiters: (() => void)[] = [];
+    public readonly npcSpawnWaiters: { object: NetObject_T, resolve: (admitted: boolean) => void }[] = [];
     public petRemainTime: PetRemainTime_T = null;
     public userId = 0;
     public userInfo: GamePackets.UserInfo_T = null;
@@ -353,7 +353,10 @@ export class NetworkActors {
     protected sendEnterWorld(): void {
         this.userAppearanceLoad = null;
         if (this.network.session.game.isPlayingReplay()) this.network.items.skillListLoad = this.network.items.resolveSkillList = null;
-        else this.network.items.skillListLoad = new Promise(resolve => this.network.items.resolveSkillList = resolve);
+        else {
+            setLoadingProgress(null, loadingTexts.destinationResponse());
+            this.network.items.skillListLoad = new Promise(resolve => this.network.items.resolveSkillList = resolve);
+        }
         this.network.session.game.enterWorld();
         this.network.session.game.requestSkillList();
         this.network.session.game.requestSkillCoolTime();
@@ -384,7 +387,10 @@ export class NetworkActors {
 
         const render = this.network.getParent().getComponent("render"), level = render.getSector(render.player.position);
 
-        if (!level || level === this.worldLevel || level.isRetired || !level.hasFinishedLoading || !level.staticMeshGroup || !render.isSectorWarm(level)) return;
+        if (!level || level === this.worldLevel || level.isRetired || !level.hasFinishedLoading || !level.staticMeshGroup) return;
+        // Once the ground is attached we can move the actors and release the old
+        // map under the cover. The normal entry gate still waits for lighting.
+        if (!render.isSectorWarm(level) && !(isTouchMode() && this.network.isWorldLoading())) return;
 
         const previous = this.worldLevel, physics = this.network.getParent().getComponent("physics");
 
@@ -749,21 +755,42 @@ export class NetworkActors {
         return object;
     }
 
-    protected async takeSpawnPlace(object: NetObject_T) {
+    protected takeSpawnPlace(object: NetObject_T): Promise<boolean> {
         const limit = isTouchMode() ? TOUCH_SPAWN_CONCURRENCY : NPC_SPAWN_CONCURRENCY;
 
-        while (this.npcSpawnCount >= limit) await new Promise<void>(resolve => this.npcSpawnWaiters.push(resolve));
-        if (object.isRemoved) {
-            this.npcSpawnWaiters.shift()?.();
-            return false;
-        }
+        if (this.npcSpawnCount >= limit) return new Promise(resolve => this.npcSpawnWaiters.push({ object, resolve }));
         this.npcSpawnCount++;
-        return true;
+        return Promise.resolve(true);
     }
 
     protected leaveSpawnPlace() {
-        this.npcSpawnCount--;
-        this.npcSpawnWaiters.shift()?.();
+        const queue = this.npcSpawnWaiters;
+        if (!queue.length) {
+            this.npcSpawnCount--;
+            return;
+        }
+
+        let index = 0;
+        const origin = queue.length > 1 && isTouchMode() && this.network.getParent().getComponent("render").player?.position;
+        if (origin) {
+            let nearest = Infinity;
+            for (let i = 0; i < queue.length; i++) {
+                const distance = queue[i].object.position.distanceToSquared(origin);
+                if (distance < nearest) {
+                    nearest = distance;
+                    index = i;
+                }
+            }
+        }
+        // Transfer the occupied slot directly. Even if removed before resuming, its new owner releases it in finally.
+        queue.splice(index, 1)[0].resolve(true);
+    }
+
+    public markObjectRemoved(object: NetObject_T) {
+        object.isRemoved = true;
+        const index = this.npcSpawnWaiters.findIndex(waiter => waiter.object === object);
+        if (index >= 0) this.npcSpawnWaiters.splice(index, 1)[0].resolve(false);
+        object.resolveActor(null);
     }
 
     protected async spawnPlayer(object: NetObject_T, info: GamePackets.CreatureInfo_T & GamePackets.Appearance_T) {
@@ -771,13 +798,14 @@ export class NetworkActors {
 
         if (isQueued && !await this.takeSpawnPlace(object)) return;
         const render = this.network.getParent().getComponent("render");
-        const actor = new BaseActor(render);
-
-        actor.name = info.name;
-        actor.position.copy(object.position);
+        let actor: BaseActor;
 
         try {
-            let appearance: GamePackets.Appearance_T = info;
+            if (object.isRemoved) return;
+            actor = new BaseActor(render);
+            actor.name = info.name;
+            actor.position.copy(object.position);
+            let appearance = this.appearances.get(object.objectId) ?? info;
 
             do {
                 object.appearanceKey = this.getAppearanceKey(appearance);
@@ -785,7 +813,7 @@ export class NetworkActors {
                 appearance = this.appearances.get(object.objectId);
             } while (!object.isRemoved && this.getAppearanceKey(appearance) !== object.appearanceKey);
         } catch (e) {
-            actor.release();
+            actor?.release();
             object.resolveActor(null);
             console.error(`[network] player '${info.name}' failed to load:`, e);
             return;
@@ -981,6 +1009,7 @@ export class NetworkActors {
         if (!await this.takeSpawnPlace(object)) return;
 
         try {
+            if (object.isRemoved) return;
             npc = await this.network.getParent().getComponent("asset").resolveNpc(npcId);
             if (object.isRemoved) return;
             actor = await render.spawnNpc(
@@ -1251,8 +1280,7 @@ export class NetworkActors {
 
         if (!object || object.kind === "user") return;
 
-        object.isRemoved = true;
-        object.resolveActor(null);
+        this.markObjectRemoved(object);
         this.objects.delete(objectId);
         this.appearances.delete(objectId);
 
@@ -1322,7 +1350,8 @@ export class NetworkActors {
 
     public getDice() { return this.dice; }
 
-    public getNameplates(): Nameplate_T[] {
+    // The HUD consumes each frame synchronously. Other readers still get independent snapshots.
+    public getNameplates(reuse?: WeakMap<BaseActor, Nameplate_T>): Nameplate_T[] {
         const player = this.network.getParent().getComponent("render").player;
         const mouseTarget = this.network.getParent().getComponent("input").getMouseTarget();
         const plates: Nameplate_T[] = [];
@@ -1349,37 +1378,40 @@ export class NetworkActors {
                 this.network.items.privateStoreBuyMsgs :
                 object.privateStoreType === GamePackets.PrivateStoreType_T.STORE_PRIVATE_MANUFACTURE ? this.network.items.recipeShopMessages : this.network.items.privateStoreSellMsgs;
 
-            plates.push({
-                actor,
-                name: object.name,
-                title: object.title,
-                isNpc: object.kind === "npc",
-                hasQuestMark: object.hasQuestMark,
-                isSummon: object.isSummon,
-                isAttackable: object.isAttackable,
-                isSelf: object.objectId === this.userId,
-                isPartyMember: this.network.community.partyMembers.has(object.objectId),
-                isPledgeMember: clanId !== 0 && object.clanId === clanId,
-                isDead: object.isDead || object.waitType === GamePackets.WaitType_T.WT_START_FAKEDEATH,
-                isSitting: object.waitType === GamePackets.WaitType_T.WT_SITTING,
-                isChairSitting: object.waitType === GamePackets.WaitType_T.WT_SITTING && object.chairStaticObjectId > 0,
-                abnormalState: object.abnormalState,
-                karma: object.karma,
-                pvpFlag: object.pvpFlag,
-                recommendations: object.recommendations,
-                nameColor: object.nameColor,
-                titleColor: object.titleColor,
-                clanCrestId: object.clanCrestId,
-                allyCrestId: object.allyCrestId,
-                relation: object.relation,
-                isTarget,
-                isMouseTarget,
-                isChatRange: distance <= display.dist,
-                privateStoreType: object.privateStoreType,
-                matchedStoreType: object.matchedStoreType,
-                storeMessage: storeMessages.get(object.objectId) || "",
-                chatMessage: now - object.chatTime < CHAT_BALLOON_TIME ? object.chatMessage : null
-            });
+            let plate = reuse?.get(actor);
+            if (!plate) {
+                plate = { actor } as Nameplate_T;
+                reuse?.set(actor, plate);
+            }
+            plate.name = object.name;
+            plate.title = object.title;
+            plate.isNpc = object.kind === "npc";
+            plate.hasQuestMark = object.hasQuestMark;
+            plate.isSummon = object.isSummon;
+            plate.isAttackable = object.isAttackable;
+            plate.isSelf = object.objectId === this.userId;
+            plate.isPartyMember = this.network.community.partyMembers.has(object.objectId);
+            plate.isPledgeMember = clanId !== 0 && object.clanId === clanId;
+            plate.isDead = object.isDead || object.waitType === GamePackets.WaitType_T.WT_START_FAKEDEATH;
+            plate.isSitting = object.waitType === GamePackets.WaitType_T.WT_SITTING;
+            plate.isChairSitting = object.waitType === GamePackets.WaitType_T.WT_SITTING && object.chairStaticObjectId > 0;
+            plate.abnormalState = object.abnormalState;
+            plate.karma = object.karma;
+            plate.pvpFlag = object.pvpFlag;
+            plate.recommendations = object.recommendations;
+            plate.nameColor = object.nameColor;
+            plate.titleColor = object.titleColor;
+            plate.clanCrestId = object.clanCrestId;
+            plate.allyCrestId = object.allyCrestId;
+            plate.relation = object.relation;
+            plate.isTarget = isTarget;
+            plate.isMouseTarget = isMouseTarget;
+            plate.isChatRange = distance <= display.dist;
+            plate.privateStoreType = object.privateStoreType;
+            plate.matchedStoreType = object.matchedStoreType;
+            plate.storeMessage = storeMessages.get(object.objectId) || "";
+            plate.chatMessage = now - object.chatTime < CHAT_BALLOON_TIME ? object.chatMessage : null;
+            plates.push(plate);
         }
 
         return plates;

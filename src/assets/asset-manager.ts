@@ -1,5 +1,5 @@
 import { preferences } from "../preferences";
-import { isTouchMode } from "../touch/touch-mode";
+import { isTouchMode, limitTerrainDistance } from "../touch/touch-mode";
 import DecodeLibrary, { mergeLibraryScripts } from "@l2js/engine/decode-library";
 import loginServer from "../network/login-server";
 import { ENTRY_FOG_PRESET } from "../network/world-loading";
@@ -9,6 +9,7 @@ import decodeCursors from "./decoders/cursor-decoder";
 import fetchAssetHandle from "./unreal/asset-handle";
 import RenderManager from "../rendering/render-manager";
 import BaseActor from "../base-actor";
+import Player from "../player";
 import Actor from "../objects/actor";
 import type LitSkinnedMesh from "../objects/lit-skinned-mesh";
 import type { WarriorAnimations_T, LocalizationProperty_T, UserConfig_T, LoadSettings_T } from "@l2js/engine/contracts/config";
@@ -21,10 +22,11 @@ const DEFAULT_CHAR_INDEX = 1;
 import { WebGLCapabilities } from "three/src/renderers/webgl/WebGLCapabilities";
 import { createSectorStaticMeshDecodeJob, decodeAnimations, decodeObject3D, decodePackage, decodeSectorCoreSteps, decodeSpawnableStaticMesh, stepSectorStaticMeshDecodeJob } from "./decoders/object3d-decoder";
 import decodeEnv from "./decoders/env-decoder";
-import DecodeWorkerClient from "./decode-worker/decode-worker-client";
+import DecodeWorkerClient, { releaseSectorLibrary } from "./decode-worker/decode-worker-client";
 import { setETC2Textures } from "./asset-source";
 import { ETC2_PUNCH_FORMAT } from "./dds/etc-transcode";
 import type { ClientConfig_T, GameStrings_T, WorldGuide_T, MatineeScene_T, PlayerSkillInfo_T, UITexture_T } from "./decode-worker/decode-protocol";
+import { bladeKind, type BladeKind_T } from "../objects/weapon-model";
 import { hasCachedLibrary, prefetchTown } from "./decode-worker/decode-cache";
 import { requestTextureDetail } from "../materials/texture-detail";
 import { readPreparedPart } from "./decode-worker/prepared-download";
@@ -310,7 +312,6 @@ export class AssetManager implements IEngineComponent<GameManager> {
     protected readonly cacheSounds = new Map<string, Promise<string>>();
     protected readonly characterLoads = new WeakMap<BaseActor, number>();
     protected readonly pawnSkillRequests = new WeakMap<BaseActor, number>();
-    protected readonly cacheSkillVisuals = new Map<string, Promise<DecodeLibrary>>();
     protected readonly cacheNpcLibraries = new Map<string, CachedLibrary_T>();
     protected readonly localizedClasses = new Set<string>();
     protected pawnBuildTick: Promise<void> = null;
@@ -364,7 +365,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
     }
 
     protected getRenderDistance(renderManager: RenderManager, preset = Number(this.gameManager.getComponent("ui").fogPreset)): number {
-        return renderManager.getEnvironment().getEnv().fog.ranges[preset - 1].y * 2048;
+        return limitTerrainDistance(preset, renderManager.getEnvironment().getEnv().fog.ranges[preset - 1].y * 2048);
     }
 
     public getAreaLoadProgress(renderManager: RenderManager, position: THREE.Vector3, fogPreset?: number) {
@@ -452,8 +453,10 @@ export class AssetManager implements IEngineComponent<GameManager> {
         shade.addColorStop(1, "#080f15");
         ctx.fillStyle = shade;
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        const url = canvas.toDataURL("image/jpeg", 0.88);
-        return { login: url, select: url };
+        return {
+            login: canvas.toDataURL("image/jpeg", 0.88),
+            select: new URL("./selection-hall.webp", import.meta.url).href
+        };
     }
 
     protected async loadLobbyPictures(): Promise<LobbyPictures_T> {
@@ -758,7 +761,21 @@ export class AssetManager implements IEngineComponent<GameManager> {
         return this.createScriptObject(this.getParent().getComponent("render"), this.effectLibrary, classPath);
     }
 
-    protected async applyCharacter(renderManager: RenderManager, characterLibrary: DecodeLibrary, actor?: BaseActor, charIndex: number = DEFAULT_CHAR_INDEX, request: number = null) {
+    protected getPlayerCharacter() {
+        const network = this.gameManager.getComponent("network");
+        return network.movement.riders.get(network.getUserId()) ?? this.gameManager.getComponent("render").player;
+    }
+
+    protected getLocalBlade(actor: BaseActor, rightHand: number) {
+        const kind = bladeKind(this.gameStrings?.itemInfos[rightHand]?.weaponType);
+        return kind && actor === this.getPlayerCharacter() ? kind : null;
+    }
+
+    public refreshWeaponLook(kind: BladeKind_T) {
+        this.getPlayerCharacter().findComponent<PawnEquipmentComponent>("pawnEquipment")?.refreshLook(kind);
+    }
+
+    protected async applyCharacter(renderManager: RenderManager, characterLibrary: DecodeLibrary, actor?: BaseActor, charIndex: number = DEFAULT_CHAR_INDEX, request: number = null, rightHand = 0) {
         if (!this.charGroups.some(group => group.index === charIndex)) await this.getCharGroup(characterLibrary.name);
         const classPath = `LineageWarrior.${this.getClassName(charIndex)}`;
         const [scriptLibrary, localization] = await Promise.all([this.getCharacterScript(classPath), this.getScriptLocalization(classPath)]);
@@ -832,7 +849,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
         }
 
         if (preserveAnimation) player.setMeshes(bodyparts, true);
-        if (characterLibrary.pawnEquipment) applyCharacterEquipment(renderManager, characterLibrary, player, animations, !preserveAnimation);
+        if (characterLibrary.pawnEquipment) applyCharacterEquipment(renderManager, characterLibrary, player, animations, !preserveAnimation, this.getLocalBlade(player, rightHand));
         else {
             const equipment = player.findComponent<PawnEquipmentComponent>("pawnEquipment");
 
@@ -869,7 +886,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
         this.gameManager.getComponent("script").registerLibrary(library);
         pawnLibrary.pawnEquipment = library.pawnEquipment;
         pawnLibrary.npcBow = library.npcBow;
-        applyCharacterEquipment(renderManager, pawnLibrary, actor, Object.fromEntries(actor.getAnimationNames().map(name => [name, null as THREE.AnimationClip])), false);
+        applyCharacterEquipment(renderManager, pawnLibrary, actor, Object.fromEntries(actor.getAnimationNames().map(name => [name, null as THREE.AnimationClip])), false, this.getLocalBlade(actor, equipment.rightHand));
         actor.getComponent<PawnAttackComponent>("pawnAttack").setWeapon(pawnLibrary.npcBow);
         renderManager.queueShaderCompile(actor);
         renderManager.needsUpdate = true;
@@ -886,7 +903,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
         }
 
         const library = await this.getCharacterLibrary(charIndex, faceVariant, hairVariant, hairColour, armor, equipment, !deferSoundsAndEffects);
-        await this.applyCharacter(renderManager, library, actor, charIndex, request);
+        await this.applyCharacter(renderManager, library, actor, charIndex, request, equipment?.rightHand);
         if (!library.pawnSounds && this.pawnLibraries.get(actor) === library)
             void this.loadCharacterSoundsAndEffects(library, charIndex, armor, equipment, actor)
                 .catch(error => console.warn("Character preview sounds and effects failed", error));
@@ -1035,17 +1052,8 @@ export class AssetManager implements IEngineComponent<GameManager> {
 
     protected async getSkillVisual(record: NpcSkillAttack_T, urgent: boolean): Promise<NpcSkillAttack_T> {
         const { id, level } = record;
-        const key = record.visualEffect.toLowerCase() === "none" ? JSON.stringify([id, record.name, record.castStyle === 0]) : record.visualEffect.toLowerCase();
-
-        if (urgent || !this.cacheSkillVisuals.has(key)) {
-            const request = this.decodeWorker.decodeSkill(this.loadSettings, id, level, urgent, Object.assign({}, record, { visual: null, assets: undefined }));
-            this.cacheSkillVisuals.set(key, request);
-            request.catch(() => {
-                if (this.cacheSkillVisuals.get(key) === request) this.cacheSkillVisuals.delete(key);
-            });
-        }
-
-        const library = await this.cacheSkillVisuals.get(key), prepared = library.npcSkillAttacks[0];
+        const library = await this.decodeWorker.decodeSkill(this.loadSettings, id, level, urgent, Object.assign({}, record, { visual: null, assets: undefined }));
+        const prepared = library.npcSkillAttacks[0];
 
         library.anisotropy = this.glCapabilities.getMaxAnisotropy();
         (library as any).preferCompressedTextures = this.preferCompressedTextures;
@@ -1092,7 +1100,8 @@ export class AssetManager implements IEngineComponent<GameManager> {
         const libraryPromise = npcId === null
             ? this.decodeWorker.decodeSkeletalMesh(this.loadSettings, packageName, meshName, scriptClassPath, texturePaths, npcId, equipment)
             : this.getNpcLibrary(packageName, meshName, scriptClassPath, texturePaths, npcId, equipment, preloadSkills);
-        const [library, localization] = await Promise.all([libraryPromise, localizationPromise]);
+        const mountShader = npcId !== null && actor instanceof Player ? renderManager.prepareMount() : null;
+        const [library, localization] = await Promise.all([libraryPromise, localizationPromise, mountShader]);
 
         library.anisotropy = this.glCapabilities.getMaxAnisotropy();
         (library as any).preferCompressedTextures = this.preferCompressedTextures;
@@ -1328,12 +1337,18 @@ export class AssetManager implements IEngineComponent<GameManager> {
 
     public listPlayerSkills(includeAssetVariants: boolean = false): Promise<PlayerSkillInfo_T[]> { return this.decodeWorker.listPlayerSkills(includeAssetVariants); }
     protected gameStrings: GameStrings_T = null;
+    protected worldGuide: Promise<WorldGuide_T> = null;
     public async getGameStrings(): Promise<GameStrings_T> {
         if (!this.gameStrings) this.gameStrings = await this.decodeWorker.getGameStrings(this.loadSettings);
 
         return this.gameStrings;
     }
-    public getWorldGuide(): Promise<WorldGuide_T> { return this.decodeWorker.getWorldGuide(); }
+    public getWorldGuide(): Promise<WorldGuide_T> {
+        return this.worldGuide ??= this.decodeWorker.getWorldGuide().catch(error => {
+            this.worldGuide = null;
+            throw error;
+        });
+    }
     public decodeUITextures(paths: string[], useIntrinsicAlpha = true): Promise<UITexture_T[]> { return this.decodeWorker.decodeUITextures(this.loadSettings, paths, useIntrinsicAlpha); }
     public decodeMatineeScenes(levelName: string): Promise<MatineeScene_T[]> { return this.decodeWorker.decodeMatineeScenes(levelName); }
 
@@ -1425,13 +1440,24 @@ export class AssetManager implements IEngineComponent<GameManager> {
     }
 
     public unloadAlwaysLoaded(renderManager: RenderManager, sectorName: string, sector: SectorObject) {
-        if (sector.index && renderManager.getSectorByCoords(sector.index.x, sector.index.y) !== sector) return;
+        if (sector.index && renderManager.getSectorByCoords(sector.index.x, sector.index.y) !== sector) return false;
 
         if (this.retiredSectors.get(sectorName)?.sector === sector) this.retiredSectors.delete(sectorName);
         this.dropPendingBuild(sector);
         renderManager.removeSector(sector);
         renderManager.disposeSector(sector);
         this.decodeWorker.freeSector(sectorName);
+        return true;
+    }
+
+    private finishSectorRequest(name: string, request: number, unused: DecodeLibrary, sharedStartup = false): void {
+        const current = this.inFlightSectors.get(name) === request;
+        // Only the preloaded lobby can give two entries the very same reply.
+        if (unused && (!sharedStartup || current)) {
+            releaseSectorLibrary(unused);
+            if (current) this.decodeWorker.freeSector(name);
+        }
+        if (current) this.inFlightSectors.delete(name);
     }
 
     public async setAlwaysLoaded(renderManager: RenderManager, sectorName: string, gridIndex: [number, number] = null, isCurrent?: () => boolean): Promise<SectorObject | null> {
@@ -1439,16 +1465,12 @@ export class AssetManager implements IEngineComponent<GameManager> {
         const startup = sectorName === "lobby" ? this.startupLevelLibrary : null;
         this.inFlightSectors.set(sectorName, request);
         let sector: SectorObject = null;
+        let decodeLibrary: DecodeLibrary = null;
 
         try {
-            const decodeLibrary = await (startup || this.decodeWorker.decodeSector(sectorName, this.loadSettings, this.gameManager.getComponent("network").isWorldLoading()));
+            decodeLibrary = await (startup || this.decodeWorker.decodeSector(sectorName, this.loadSettings, this.gameManager.getComponent("network").isWorldLoading()));
 
-            // A new login can request the same coordinates before the old worker returns.
-            if (this.inFlightSectors.get(sectorName) !== request) return null;
-            if (isCurrent && !isCurrent()) {
-                this.decodeWorker.freeSector(sectorName);
-                return null;
-            }
+            if (this.inFlightSectors.get(sectorName) !== request || (isCurrent && !isCurrent())) return null;
 
             decodeLibrary.anisotropy = this.glCapabilities.getMaxAnisotropy();
             (decodeLibrary as any).preferCompressedTextures = this.preferCompressedTextures;
@@ -1461,15 +1483,16 @@ export class AssetManager implements IEngineComponent<GameManager> {
             sector.neverUnload = true;
 
             renderManager.addSector(sector);
+            decodeLibrary = null; // disposeSector owns the buffers from here.
             this.failedSectors.delete(sectorName);
 
             return sector;
         } catch (error) {
-            if (sector) this.unloadAlwaysLoaded(renderManager, sectorName, sector);
+            if (sector && this.unloadAlwaysLoaded(renderManager, sectorName, sector)) decodeLibrary = null;
             throw error;
         } finally {
+            this.finishSectorRequest(sectorName, request, decodeLibrary, !!startup);
             if (startup && startup === this.startupLevelLibrary) this.startupLevelLibrary = null;
-            if (this.inFlightSectors.get(sectorName) === request) this.inFlightSectors.delete(sectorName);
         }
     }
 
@@ -1556,6 +1579,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
         const network = this.gameManager.getComponent("network");
 
         let sector: SectorObject = null;
+        let decodeLibrary: DecodeLibrary = null;
         try {
             if (network.movement.getPendingTeleportPosition() && await hasCachedLibrary(sectorIdx, this.loadSettings)) {
                 while (network.movement.getPendingTeleportPosition()) await network.waitNextTick();
@@ -1567,14 +1591,11 @@ export class AssetManager implements IEngineComponent<GameManager> {
 
             if (generation !== this.streamingGeneration || this.inFlightSectors.get(sectorIdx) !== request) return;
 
-            const decodeLibrary = await this.decodeWorker.decodeSector(sectorIdx, this.loadSettings, network.isWorldLoading() || !!network.movement.getPendingTeleportPosition(), true);
+            decodeLibrary = await this.decodeWorker.decodeSector(sectorIdx, this.loadSettings, network.isWorldLoading() || !!network.movement.getPendingTeleportPosition(), true);
 
             while (network.movement.getPendingTeleportPosition()) await network.waitNextTick();
 
-            if (generation !== this.streamingGeneration || this.inFlightSectors.get(sectorIdx) !== request || !this.requiredSectors.has(sectorIdx)) {
-                if (this.inFlightSectors.get(sectorIdx) === request) this.decodeWorker.freeSector(sectorIdx);
-                return;
-            }
+            if (generation !== this.streamingGeneration || this.inFlightSectors.get(sectorIdx) !== request || !this.requiredSectors.has(sectorIdx)) return;
 
             decodeLibrary.anisotropy = this.glCapabilities.getMaxAnisotropy();
             (decodeLibrary as any).preferCompressedTextures = this.preferCompressedTextures;
@@ -1584,10 +1605,7 @@ export class AssetManager implements IEngineComponent<GameManager> {
             await this.runBuildSteps(this.stepSectorScriptRuntime(renderManager, decodeLibrary, sector));
             await this.runBuildSteps(renderManager.prepareSector(sector, sector));
 
-            if (generation !== this.streamingGeneration || this.inFlightSectors.get(sectorIdx) !== request || !this.requiredSectors.has(sectorIdx)) {
-                if (this.inFlightSectors.get(sectorIdx) === request) this.decodeWorker.freeSector(sectorIdx);
-                return;
-            }
+            if (generation !== this.streamingGeneration || this.inFlightSectors.get(sectorIdx) !== request || !this.requiredSectors.has(sectorIdx)) return;
 
             const steps = renderManager.addSectorSteps(sector);
 
@@ -1595,17 +1613,18 @@ export class AssetManager implements IEngineComponent<GameManager> {
             this.gameManager.getComponent("physics").setEmitterWarmupGate(sector, false);
 
             this.pendingStaticMeshBuilds.push({ sector, library: decodeLibrary, steps: null });
+            decodeLibrary = null;
             this.failedSectors.delete(sectorIdx);
             await this.runBuildSteps(steps);
         } catch (e) {
-            if (sector) this.unloadAlwaysLoaded(renderManager, sectorIdx, sector);
+            if (sector && this.unloadAlwaysLoaded(renderManager, sectorIdx, sector)) decodeLibrary = null;
             if (e.name === "AbortError") return;
 
             console.error(`Failed to decode sector '${sectorIdx}':`, e);
             if (generation === this.streamingGeneration && this.inFlightSectors.get(sectorIdx) === request)
                 this.failedSectors.set(sectorIdx, performance.now() + FAILED_SECTOR_RETRY_MS);
         } finally {
-            if (this.inFlightSectors.get(sectorIdx) === request) this.inFlightSectors.delete(sectorIdx);
+            this.finishSectorRequest(sectorIdx, request, decodeLibrary);
         }
     }
 
@@ -1857,6 +1876,11 @@ export class AssetManager implements IEngineComponent<GameManager> {
                 if (!isWorldLoading) return;
             }
 
+            // On a covered touch teleport, attach the center and drop the
+            // departure map before allocating a second destination sector.
+            if (isWorldLoading && isValidOrigin && isTouchMode() && previousLevel && previousLevel !== pawnSector &&
+                (!pawnSector?.hasFinishedLoading || !pawnSector.staticMeshGroup)) return;
+
             const backgroundLimit = tmpCameraMovement.lengthSq() > 0
                 ? Math.max(maxConcurrentDecodes - 1, 1)
                 : maxConcurrentDecodes;
@@ -1875,7 +1899,7 @@ function isHeadBone(name: string) {
 }
 
 // system/lineagewarrior.int clip names are case-insensitive against package names.
-function applyCharacterEquipment(renderManager: RenderManager, library: DecodeLibrary, actor: BaseActor, animations: Record<string, THREE.AnimationClip>, updateIdle: boolean): void {
+function applyCharacterEquipment(renderManager: RenderManager, library: DecodeLibrary, actor: BaseActor, animations: Record<string, THREE.AnimationClip>, updateIdle: boolean, localBlade: BladeKind_T): void {
     const weapon = library.pawnEquipment.weaponType;
 
     actor.setUnrealScriptProperty("CurWeaponType", weapon);
@@ -1884,8 +1908,8 @@ function applyCharacterEquipment(renderManager: RenderManager, library: DecodeLi
     actor.setRunningAnimation(findAnimation(animations, (actor.getUnrealScriptProperty("RunAnimName") as string[])[weapon]));
     const equipment = actor.findComponent<PawnEquipmentComponent>("pawnEquipment");
 
-    if (equipment) equipment.setLibrary(library);
-    else actor.addComponent(new PawnEquipmentComponent(library, renderManager));
+    if (equipment) equipment.setLibrary(library, localBlade);
+    else actor.addComponent(new PawnEquipmentComponent(library, renderManager, localBlade));
 }
 
 function findAnimation(animations: Record<string, THREE.AnimationClip>, declared: string): string {

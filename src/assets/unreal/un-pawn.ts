@@ -136,7 +136,7 @@ export type IWeaponEnchantMesh = {
     skin: string;
     scale: [number, number, number];
     offset: [number, number, number];
-    colors: number[][];
+    level: number; // 0 for a hero weapon, it keeps its own colors
 };
 
 export type IWeaponEnchantEffect = {

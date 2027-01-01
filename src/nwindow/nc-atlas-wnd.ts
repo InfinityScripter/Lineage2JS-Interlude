@@ -1,4 +1,8 @@
 import "../../style/atlas.scss";
+import type { RecipeInfo_T } from "../assets/decode-worker/decode-protocol";
+import type { InventoryItem_T } from "../network/game-packets";
+import { useRussian } from "../preferences";
+import { huntStops, recipeMaterials, LEVEL_RANGE, type RecipeMaterial_T } from "./craft-hunt";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import { getConColor } from "./nc-target-status-wnd";
 import type NDomLayer from "./ndom";
@@ -6,7 +10,7 @@ import NWindowStyle from "./nwindow-style";
 
 type AtlasDrop_T = [itemId: number, min: number, max: number, chance: number];
 type AtlasSpot_T = [x: number, y: number, count: number];
-type AtlasMonster_T = { id: number, level: number, boss: boolean, aggressive: boolean, hp: number, exp: number, drop: AtlasDrop_T[], spoil: AtlasDrop_T[], spots: AtlasSpot_T[] };
+export type AtlasMonster_T = { id: number, level: number, boss: boolean, aggressive: boolean, hp: number, exp: number, drop: AtlasDrop_T[], spoil: AtlasDrop_T[], spots: AtlasSpot_T[] };
 type AtlasRow_T = { monster: AtlasMonster_T, note: string, chance: number };
 type AtlasFilter_T = "near" | "all" | "boss";
 
@@ -16,8 +20,8 @@ export type AtlasPlace_T = { x: number, y: number };
 const WIDTH = 860, HEIGHT = 560, SIDE = 300;
 const MAP_WIDTH = 1804, MAP_HEIGHT = 2624, MAP_SCALE = 41 / 8192, MAP_X = 4096 * 32, MAP_Y = 8192 * 32; // the world map of NCMapWnd
 const ELVEN_RUINS = [119, 2498]; // its rooms lie in the sea of the world map, show them at the entrance
-const LEVEL_RANGE = 5, MAX_ROWS = 200;
-const FILTERS: [AtlasFilter_T, string][] = [["near", "Мой уровень"], ["all", "Все"], ["boss", "Боссы"]];
+const MAX_ROWS = 200;
+const FILTERS: [AtlasFilter_T, string, string][] = [["near", "Мой уровень", "My level"], ["all", "Все", "All"], ["boss", "Боссы", "Bosses"]];
 const arrMaps = Array.from({ length: 6 }, (_, i) => `L2Font-e.Minimap.int_worldmap${i + 1}`);
 
 function toMap(x: number, y: number) {
@@ -49,6 +53,15 @@ export class NCAtlasWnd { // Our own window: where every monster lives, what it 
     protected readonly filters: HTMLElement;
     protected readonly list: HTMLElement;
     protected readonly details: HTMLElement;
+    protected readonly ru = useRussian();
+    protected readonly side: HTMLElement;
+    protected readonly plan: HTMLElement;
+    protected readonly recipeButton: HTMLButtonElement;
+    protected recipe: RecipeInfo_T = null;
+    protected materials: RecipeMaterial_T[] = [];
+    protected stops: ReturnType<typeof huntStops> = [];
+    protected stopButtons: HTMLButtonElement[] = [];
+    protected route: AtlasPlace_T = null;
     protected monsters: AtlasMonster_T[] = null;
     protected loading: Promise<void> = null;
     protected rows: AtlasRow_T[] = [];
@@ -68,24 +81,32 @@ export class NCAtlasWnd { // Our own window: where every monster lives, what it 
         this.element = layer.createWindow(Math.trunc((width - w) / 2), Math.trunc((height - h) / 2), w, h);
         this.element.hidden = true;
         this.element.tabIndex = -1;
-        NCFrameCtrl.createDOM(layer, this.element, w, "Атлас мобов", false, () => this.setVisible(false));
+        NCFrameCtrl.createDOM(layer, this.element, w, this.ru ? "Атлас мобов" : "Monster atlas", false, () => this.setVisible(false));
 
         const body = createElement(this.element, "atlas"), map = createElement(body, "atlas-map"), side = createElement(body, "atlas-side");
 
+        this.side = side;
         side.style.width = `${Math.min(SIDE, w / 2)}px`;
         map.appendChild(this.canvas);
         this.hint = createElement(map, "atlas-hint");
         this.hint.hidden = true;
-        this.createButton(createElement(map, "atlas-tools"), "Где я", () => this.centerOn(this.getPlayer()));
+        const tools = createElement(map, "atlas-tools");
+
+        this.createButton(tools, this.ru ? "Где я" : "Locate me", () => this.centerOn(this.getPlayer()));
+        this.recipeButton = this.createButton(tools, this.ru ? "Мой рецепт" : "My recipe", () => this.openPlan(true));
+        this.recipeButton.hidden = true;
+        this.plan = createElement(body, "atlas-details atlas-plan");
+        this.plan.style.width = side.style.width;
+        this.plan.hidden = true;
 
         this.search.className = "atlas-search";
-        this.search.placeholder = "Моб или вещь, например Varnish";
+        this.search.placeholder = this.ru ? "Моб или вещь, например Varnish" : "Monster or item, e.g. Varnish";
         this.search.spellcheck = false;
         this.search.addEventListener("input", () => this.updateList());
         this.search.addEventListener("keydown", event => { if (event.key === "Escape" || event.key === "Enter") this.element.focus(); });
         side.appendChild(this.search);
         this.filters = createElement(side, "atlas-filters");
-        for (const [filter, label] of FILTERS) this.createButton(this.filters, label, () => { this.filter = filter; this.search.value = ""; this.updateList(); });
+        for (const [filter, label, english] of FILTERS) this.createButton(this.filters, this.ru ? label : english, () => { this.filter = filter; this.search.value = ""; this.updateList(); });
         this.list = createElement(side, "atlas-list");
         this.details = createElement(side, "atlas-details");
         this.bindMap();
@@ -110,7 +131,127 @@ export class NCAtlasWnd { // Our own window: where every monster lives, what it 
         this.element.focus();
     }
 
+    public showRecipe(recipe: RecipeInfo_T, items: InventoryItem_T[]) {
+        if (this.route) this.stopRoute();
+        this.recipe = recipe;
+        this.materials = recipeMaterials(recipe, items);
+        this.openPlan(true);
+    }
+
+    public updateRecipe(items: InventoryItem_T[]) {
+        if (!this.recipe) return "";
+
+        const next = recipeMaterials(this.recipe, items), previous = this.materials;
+        const changes = next.filter((item, index) => Math.min(item.required, item.count) !== Math.min(item.required, previous[index].count));
+
+        this.materials = next;
+        if (!changes.length) return "";
+
+        const complete = next.every(item => item.count >= item.required);
+        if (this.route && !this.stops.some(place => this.isRoute(place) && next.some(item => item.count < item.required && place.sources.has(item.itemId)))) this.stopRoute();
+        if (this.isVisible() && !this.plan.hidden) this.drawPlan();
+
+        const name = this.itemName(this.recipe.productId);
+
+        if (complete) return this.ru ? `${name} — все материалы собраны` : `${name} — materials collected`;
+        const progress = changes.map(item => `${this.itemName(item.itemId)} ${Math.min(item.required, item.count)}/${item.required}`);
+
+        return name + " · " + progress.join(", ");
+    }
+
+    public resetHunt() {
+        if (this.route) this.stopRoute();
+        this.recipe = null;
+        this.materials = [];
+        this.stops = [];
+        this.stopButtons = [];
+        this.plan.replaceChildren();
+        this.openPlan(false);
+    }
+
+    protected itemName(id: number) { return this.layer.getManager().strings.itemNames[id] || `#${id}`; }
+
+    protected openPlan(open: boolean) {
+        this.hint.hidden = true;
+        this.plan.hidden = !open;
+        this.side.hidden = open;
+        this.recipeButton.hidden = !this.recipe || open;
+        this.plan.scrollTop = 0;
+        if (this.isVisible()) this.updateList();
+        else if (open) this.setVisible(true);
+    }
+
+    protected isRoute(place: AtlasPlace_T) { return this.route?.x === place.x && this.route.y === place.y; }
+
+    protected stopRoute() {
+        if (this.isGuiding()) this.onGuide(null);
+        this.route = null;
+    }
+
+    protected drawPlan(center = false) {
+        const { plan, ru, materials } = this, scroll = plan.scrollTop;
+        const missing = materials.filter(item => item.count < item.required);
+
+        plan.replaceChildren();
+        const head = createElement(plan, "atlas-head");
+
+        createElement(head, "atlas-title", this.itemName(this.recipe.productId), "b");
+        this.createButton(head, ru ? "К атласу" : "Atlas", () => this.openPlan(false));
+
+        this.stops = this.monsters ? huntStops(materials, this.monsters, this.getPlayer()) : [];
+        this.stopButtons = [];
+        if (this.route && !this.stops.some(place => this.isRoute(place))) this.stopRoute();
+        if (center && this.stops.length) this.centerOn(this.route ?? this.stops[0]);
+        const line = ({ itemId, count, required }: RecipeMaterial_T) => {
+            const row = createElement(plan, "atlas-head atlas-material");
+
+            createElement(row, "atlas-title", this.itemName(itemId));
+            createElement(row, count >= required ? "atlas-collected" : "atlas-chance", `${Math.min(count, required)}/${required}`);
+        };
+
+        if (!missing.length) createElement(plan, "atlas-collected", ru ? "Все материалы собраны" : "All materials collected");
+        else if (!this.monsters && this.loading) createElement(plan, "atlas-empty", ru ? "Открываю атлас" : "Loading atlas");
+        this.stops.forEach((place, index) => {
+            const heading = createElement(plan, "atlas-head atlas-stop");
+
+            const title = createElement(heading, "atlas-title");
+            createElement(title, "", (ru ? "Место " : "Spot ") + (index + 1), "b");
+            createElement(title, "atlas-note", `${place.x}, ${place.y}`);
+            this.stopButtons.push(this.createButton(heading, "", () => {
+                if (this.isRoute(place)) this.stopRoute();
+                else {
+                    this.centerOn(place);
+                    this.guided = null;
+                    this.route = { x: place.x, y: place.y };
+                    this.onGuide(this.route);
+                }
+                this.updateGuideButton();
+            }));
+            for (const material of missing) {
+                const source = place.sources.get(material.itemId);
+
+                if (!source) continue;
+                line(material);
+                const { monster, spoil, chance } = source;
+                const method = spoil ? (ru ? "спойл" : "spoil") : (ru ? "дроп" : "drop");
+                const note = createElement(plan, "atlas-note", `${this.getName(monster)} · ${ru ? "ур." : "Lv."} ${monster.level} · ${method} ${chance}%`);
+
+                if (spoil || monster.level - this.getPlayer().level > LEVEL_RANGE) note.classList.add("atlas-caution");
+            }
+        });
+
+        const unknown = missing.filter(item => !this.stops.some(place => place.sources.has(item.itemId)));
+
+        if (unknown.length && this.monsters) createElement(plan, "atlas-caption", ru ? "Нет обычного места охоты. Проверь крафт и торговцев." : "No regular hunting spot. Check crafting and shops.");
+        unknown.forEach(line);
+        materials.filter(item => item.count >= item.required).forEach(line);
+        this.createButton(plan, ru ? "Снять рецепт" : "Stop tracking", () => this.resetHunt());
+        this.updateGuideButton();
+        plan.scrollTop = scroll;
+    }
+
     public showMonster(id: number) {
+        if (!this.plan.hidden) this.openPlan(false);
         if (!this.isVisible()) this.setVisible(true);
 
         this.select(this.monsters.find(monster => monster.id === id));
@@ -118,7 +259,10 @@ export class NCAtlasWnd { // Our own window: where every monster lives, what it 
 
     public hasMonster(id: number) { return !!this.monsters?.some(monster => monster.id === id); }
 
-    public loadMonsters() { return this.loading ??= this.fetchMonsters(); }
+    public async loadMonsters() {
+        await (this.loading ??= this.fetchMonsters());
+        return this.monsters;
+    }
 
     public render() {
         if (!this.isVisible()) return;
@@ -145,8 +289,11 @@ export class NCAtlasWnd { // Our own window: where every monster lives, what it 
         } catch (error) {
             console.error(error);
             this.loading = null; // the next opening tries again
-            this.list.replaceChildren();
-            createElement(this.list, "atlas-empty", "Атлас не загрузился, открой окно ещё раз");
+            const target = this.plan.hidden ? this.list : this.plan;
+
+            if (this.plan.hidden) this.list.replaceChildren();
+            else this.drawPlan();
+            createElement(target, "atlas-empty", this.ru ? "Атлас не загрузился, открой окно ещё раз" : "Atlas unavailable. Reopen to retry.");
         }
     }
 
@@ -186,17 +333,18 @@ export class NCAtlasWnd { // Our own window: where every monster lives, what it 
             const isNamed = this.getName(monster).toLowerCase().includes(query);
             const [spoil, drop] = [monster.spoil, monster.drop].map(list => list.reduce((best, [id, , , chance]) => isWanted(id) ? Math.max(best, chance) : best, 0));
 
-            if (isNamed || spoil || drop) rows.push({ monster, chance: isNamed ? 100 : Math.max(spoil, drop), note: [spoil ? `спойл ${spoil}%` : "", drop ? `дроп ${drop}%` : ""].filter(Boolean).join(", ") });
+            if (isNamed || spoil || drop) rows.push({ monster, chance: isNamed ? 100 : Math.max(spoil, drop), note: [spoil ? `${this.ru ? "спойл" : "spoil"} ${spoil}%` : "", drop ? `${this.ru ? "дроп" : "drop"} ${drop}%` : ""].filter(Boolean).join(", ") });
         }
 
         return rows.sort((a, b) => b.chance - a.chance || a.monster.level - b.monster.level);
     }
 
     protected updateList() {
+        if (!this.plan.hidden) { this.drawPlan(true); return; }
         const hasQuery = !!this.search.value.trim();
 
         FILTERS.forEach(([filter], index) => this.filters.children[index].classList.toggle("active", !hasQuery && filter === this.filter));
-        if (!this.monsters) { this.list.replaceChildren(); createElement(this.list, "atlas-empty", "Открываю атлас"); return; }
+        if (!this.monsters) { this.list.replaceChildren(); createElement(this.list, "atlas-empty", this.ru ? "Открываю атлас" : "Loading atlas"); return; }
 
         this.rows = this.findRows();
         this.list.replaceChildren();
@@ -208,11 +356,11 @@ export class NCAtlasWnd { // Our own window: where every monster lives, what it 
             row.dataset.id = String(monster.id);
             createElement(row, "atlas-level", String(monster.level), "span").style.color = this.getColor(monster);
             createElement(row, "atlas-name", this.getName(monster), "span");
-            createElement(row, "atlas-note", note || (monster.boss ? "босс" : monster.aggressive ? "нападает" : ""), "span");
+            createElement(row, "atlas-note", note || (monster.boss ? (this.ru ? "босс" : "boss") : monster.aggressive ? (this.ru ? "нападает" : "aggressive") : ""), "span");
             row.addEventListener("click", () => this.select(monster));
         }
-        if (!this.rows.length) createElement(this.list, "atlas-empty", "Никого не нашлось");
-        else if (this.rows.length > MAX_ROWS) createElement(this.list, "atlas-empty", `Ещё ${this.rows.length - MAX_ROWS}, уточни поиск`);
+        if (!this.rows.length) createElement(this.list, "atlas-empty", this.ru ? "Никого не нашлось" : "No matches");
+        else if (this.rows.length > MAX_ROWS) createElement(this.list, "atlas-empty", this.ru ? `Ещё ${this.rows.length - MAX_ROWS}, уточни поиск` : `${this.rows.length - MAX_ROWS} more, refine your search`);
     }
 
     protected select(monster: AtlasMonster_T) {
@@ -223,18 +371,18 @@ export class NCAtlasWnd { // Our own window: where every monster lives, what it 
         const head = createElement(this.details, "atlas-head"), title = createElement(head, "atlas-title");
 
         createElement(title, "", this.getName(monster), "b");
-        createElement(title, "atlas-note", `ур. ${monster.level}, HP ${monster.hp.toLocaleString("ru")}, опыт ${monster.exp.toLocaleString("ru")}`, "span");
+        createElement(title, "atlas-note", `${this.ru ? "ур." : "Lv."} ${monster.level}, HP ${monster.hp.toLocaleString(this.ru ? "ru" : "en")}, ${this.ru ? "опыт" : "XP"} ${monster.exp.toLocaleString(this.ru ? "ru" : "en")}`, "span");
         this.guideButton = this.createButton(head, "", () => this.toggleGuide());
         this.updateGuideButton();
-        this.createDrops("Спойл", monster.spoil);
-        this.createDrops("Дроп", monster.drop);
+        this.createDrops(this.ru ? "Спойл" : "Spoil", monster.spoil);
+        this.createDrops(this.ru ? "Дроп" : "Drop", monster.drop);
         this.centerOn(this.getNearest(monster));
     }
 
     protected createDrops(title: string, drops: AtlasDrop_T[]) {
         const { itemNames, itemIcons } = this.layer.getManager().strings;
 
-        createElement(this.details, "atlas-caption", drops.length ? title : `${title}: нет`);
+        createElement(this.details, "atlas-caption", drops.length ? title : `${title}: ${this.ru ? "нет" : "none"}`);
         for (const [id, min, max, chance] of drops) {
             const row = createElement(this.details, "atlas-drop"), icon = createElement(row, "atlas-icon"), path = itemIcons[id];
 
@@ -259,12 +407,21 @@ export class NCAtlasWnd { // Our own window: where every monster lives, what it 
     protected isGuided() { return this.selected === this.guided && this.isGuiding(); }
 
     protected toggleGuide() {
+        this.route = null;
         this.guided = this.isGuided() ? null : this.selected;
         this.onGuide(this.guided && this.getNearest(this.guided));
     }
 
     protected updateGuideButton() {
-        const label = this.selected && this.isGuided() ? "Не вести" : "Вести";
+        const go = this.ru ? "Вести" : "Guide", stop = this.ru ? "Не вести" : "Stop";
+        const label = this.selected && this.isGuided() ? stop : go;
+
+        if (this.route && !this.isGuiding()) this.route = null;
+        if (!this.plan.hidden) this.stopButtons.forEach((button, index) => {
+            const text = this.isRoute(this.stops[index]) ? stop : go;
+
+            if (button.textContent !== text) button.textContent = text;
+        });
 
         if (this.guideButton && this.guideButton.textContent !== label) this.guideButton.textContent = label;
     }
@@ -283,7 +440,7 @@ export class NCAtlasWnd { // Our own window: where every monster lives, what it 
         this.centerX = Math.max(halfX, Math.min(MAP_WIDTH - halfX, this.centerX));
         this.centerY = Math.max(halfY, Math.min(MAP_HEIGHT - halfY, this.centerY));
 
-        const state = [w, h, this.zoom, this.centerX, this.centerY, this.hasMaps, this.rows, this.selected, player.x, player.y, player.level];
+        const state = [w, h, this.zoom, this.centerX, this.centerY, this.hasMaps, this.rows, this.selected, this.plan.hidden, this.stops, this.route, player.x, player.y, player.level];
 
         if (state.every((value, index) => value === this.painted[index])) return;
         this.painted = state;
@@ -297,6 +454,24 @@ export class NCAtlasWnd { // Our own window: where every monster lives, what it 
         });
         if (!this.monsters) return;
 
+        if (!this.plan.hidden) {
+            this.stops.forEach((place, index) => {
+                const [x, y] = this.toScreen(...toMap(place.x, place.y) as [number, number]);
+
+                context.fillStyle = this.isRoute(place) ? "#8fda96" : "#ffd76a";
+                context.strokeStyle = "#141518";
+                context.beginPath();
+                context.arc(x, y, 10, 0, Math.PI * 2);
+                context.fill();
+                context.stroke();
+                context.fillStyle = "#141518";
+                context.font = "bold 12px Tahoma, sans-serif";
+                context.textAlign = "center";
+                context.fillText(String(index + 1), x, y + 4);
+            });
+            this.paintPlayer(context);
+            return;
+        }
         context.globalAlpha = this.selected ? 0.35 : 0.9;
         for (const { monster } of this.rows) if (monster !== this.selected) this.paintSpots(context, monster, 2.5);
         context.globalAlpha = 1;
@@ -333,6 +508,7 @@ export class NCAtlasWnd { // Our own window: where every monster lives, what it 
 
     protected findAt(event: MouseEvent) { // monsters under the pointer, the most numerous first
         const rect = this.canvas.getBoundingClientRect(), mouseX = this.layer.toUI(event.clientX - rect.left), mouseY = this.layer.toUI(event.clientY - rect.top);
+        if (!this.plan.hidden) return { mouseX, mouseY, found: [] };
         const found = new Map<AtlasMonster_T, number>(), monsters = this.rows.map(row => row.monster);
 
         if (this.selected && !monsters.includes(this.selected)) monsters.push(this.selected);

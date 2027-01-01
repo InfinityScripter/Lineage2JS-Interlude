@@ -1,4 +1,4 @@
-import { expandBillboardBounds } from "./static-mesh-lod";
+import { expandBillboardBounds, getBillboards } from "./static-mesh-lod";
 import type DynamicLight from "./dynamic-light";
 import type BaseEmitter from "./emitters/base-emitter";
 import type BaseActor from "../base-actor";
@@ -237,7 +237,7 @@ export function getBatchBounds(geometry: BufferGeometry, source: BatchBounds_T["
     if (cached && cached.count === group.count) return cached.bounds;
 
     const bounds = new Box3();
-    const billboard = geometry.attributes.lodBillboard;
+    const billboard = getBillboards(geometry);
     for (let i = group.start, end = Math.min(group.start + group.count, source.length); i < end; i++) {
         bounds.expandByPoint(tmpVec3.fromBufferAttribute(position, source[i]));
         if (billboard) expandBillboardBounds(bounds, billboard, source[i]);
@@ -1128,6 +1128,18 @@ export class SectorObject extends GameObject {
         }
 
         return actors;
+    }
+
+    // The fade has finished. Keep the CPU data and level actors until the
+    // destination is ready. Three can upload these private batches again on a return.
+    public releaseBatchBuffers(): void {
+        if (!this.staticMeshGroup) return;
+        for (const object of this.staticMeshGroup.children) {
+            const mesh = object as LitActorMesh;
+            if (!mesh.isBatch) continue;
+            mesh.releaseLighting();
+            mesh.geometry.dispose();
+        }
     }
 
     public releaseLevelActors(): void {

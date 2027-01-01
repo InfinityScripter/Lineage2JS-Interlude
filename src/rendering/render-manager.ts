@@ -39,6 +39,7 @@ import ReverbEnvironment from "../audio/reverb-environment";
 import { getMintedSoundUri } from "../assets/sound-uris";
 import ScreenPicture, { type PictureLight_T } from "./screen-picture";
 import { retainSharedTextureBuffer } from "../assets/decoders/texture-decoder";
+import { releaseSectorLibrary } from "../assets/decode-worker/decode-worker-client";
 import { setUseTrilinear, setTextureDetail } from "../materials/texture-settings";
 import InstancedSpriteBatcher from "../objects/emitters/instanced-sprite-batcher";
 import type MovableObject from "../objects/movable-object";
@@ -63,7 +64,7 @@ import type UIManager from "../game/ui-manager";
 import type InputManager from "../game/input-manager";
 import type WaterEffectsComponent from "../physics/components/water-effects-component";
 import EffectLifetimeComponent from "./components/effect-lifetime-component";
-import PawnRenderableComponent from "./components/pawn-renderable-component";
+import PawnRenderableComponent, { createMountShader } from "./components/pawn-renderable-component";
 import type ActorMeshComponent from "./components/actor-mesh-component";
 import type { ScriptComponent } from "../game/script-component";
 import type NpcLifecycleComponent from "../objects/components/npc-lifecycle-component";
@@ -80,7 +81,7 @@ import type { IAnimationViewShakeNotifyDecodeInfo, IAnimationScreenFadeNotifyDec
 import HudComponent from "./components/hud-component";
 import QuestArrowComponent from "./components/quest-arrow-component";
 import ViewportWindow from "./viewport-window";
-import { isTouchMode } from "../touch/touch-mode";
+import { getScenePixelRatio, isTouchMode } from "../touch/touch-mode";
 import type PawnFishingComponent from "../objects/components/pawn-fishing-component";
 
 export type HTMLViewportElement_T = HTMLDivElement;
@@ -96,7 +97,6 @@ const tmpPawnSunAmbient = new ColorByte();
 const arrSectorIndex: [number, number] = [0, 0];
 const arrPawnLights: DynamicLight[] = [];
 const arrLightingObjects: THREE.Object3D[] = [];
-const arrPawnEffects: Object3D[] = [];
 const tmpL2EventPosition = new Vector3();
 const tmpBillboardUp = new Vector3();
 const tmpBillboardFront = new Vector3();
@@ -110,7 +110,6 @@ const tmpColorByte = new ColorByte();
 const tmpHardwareSun = { color: new Color(), attenuation: new Vector2(), cone: 0 };
 
 const DEFAULT_FAR = 65536; // Core.dll FAR_CLIPPING_PLANE 0x101cff8c.
-const MAX_TOUCH_PIXEL_RATIO = 2; // a phone screen has 3 and four times fewer pixels to spare
 const SECTOR_FADE_MS = 1000;
 const DEFAULT_CLEAR_COLOR = 0x0c0c0c;
 const DEFAULT_HORIZONTAL_FOV = 60; // Matches user.ini DefaultFOV/DesiredFOV (was 90 from l2.ini)
@@ -229,7 +228,6 @@ export class RenderManager implements IEngineComponent<GameManager> {
     protected manUI: UIManager = null;
     protected manInput: InputManager = null;
 
-    protected pixelRatio: number = global.devicePixelRatio;
     protected viewportWindow: ViewportWindow = null;
     protected viewportSceneCanvas: HTMLCanvasElement = null;
 
@@ -264,6 +262,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
     protected readonly reverbEnvironment = new ReverbEnvironment();
 
     protected readonly sectorWarmup: SectorWarmupComponent;
+    protected mountShader: ReturnType<typeof createMountShader>;
     protected readonly postProcessing: PostProcessingComponent;
     protected postProcessPending = false;
     protected mainRenderTarget: WebGLRenderTarget;
@@ -469,6 +468,8 @@ export class RenderManager implements IEngineComponent<GameManager> {
             this.terrainWind.dispose();
             this.fogInfoVolumes?.dispose();
             this.crowd.dispose();
+            this.mountShader?.material.dispose();
+            this.mountShader?.geometry.dispose();
             this.projectors.dispose();
             disposeStaticLighting(this.renderer);
             this.nameplateDepth.dispose();
@@ -742,11 +743,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
                 this.arrAlphaCores[index] = core;
             }
             for (let i = 0; i < coreCount; i++) worldList.opaque.push(this.arrAlphaCores[i]);
-            for (let i = coreCount; i < this.alphaCoreCount; i++) {
-                const core = this.arrAlphaCores[i];
-                core.object = core.geometry = core.material = core.group = null;
-            }
-            this.alphaCoreCount = coreCount;
+            this.releaseUnusedAlphaCores(coreCount);
             for (const item of worldList.transparent) {
                 const actor = (item.object as LitSkinnedMesh).actorRenderable;
                 if (actor && actor.isOpaque() && item.material.blending === NormalBlending && item.material.depthWrite) {
@@ -885,9 +882,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
     }
 
     public setSize(width: number, height: number, updateStyle?: boolean) {
-        this.pixelRatio = Math.min(global.devicePixelRatio, isTouchMode() ? MAX_TOUCH_PIXEL_RATIO : Infinity);
-
-        this.renderer.setPixelRatio(this.pixelRatio);
+        this.renderer.setPixelRatio(getScenePixelRatio(width, height));
         this.renderer.setSize(width, height, updateStyle);
 
         this.lastSize.set(width, height);
@@ -928,9 +923,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
         this.setHorizontalFov(this.horizontalFov, this.fovMaxAspect);
         this.setSize(width, height);
 
-        const pixelRatio = this.pixelRatio;
-        const rtWidth = width * pixelRatio;
-        const rtHeight = height * pixelRatio;
+        const { width: rtWidth, height: rtHeight } = this.renderer.domElement; // match the integer drawing buffer at a fractional pixel ratio
 
         this.mainRenderTarget.setSize(rtWidth, rtHeight);
         this.postProcessing.setSize(rtWidth, rtHeight);
@@ -1376,12 +1369,12 @@ export class RenderManager implements IEngineComponent<GameManager> {
 
         pawn.findComponent<PawnAttackComponent>("pawnAttack")?.detachSkillVisuals();
         pawn.getComponent<NpcLifecycleComponent>("npcLifecycle").release();
-        arrPawnEffects.length = 0;
-        for (const effect of pawn.getScriptChildren()) arrPawnEffects.push(effect);
+        // Removal mutates ownership and can detach another pawn. Keep this snapshot local.
+        const effects = new Set(pawn.getScriptChildren());
         pawn.traverse(object => { // bone attachments are the only objects with a scriptBase
-            if ((object as any).scriptBase === pawn && !arrPawnEffects.includes(object)) arrPawnEffects.push(object);
+            if ((object as any).scriptBase === pawn) effects.add(object);
         });
-        for (const effect of arrPawnEffects) this.removeTransientEffect(effect);
+        for (const effect of effects) this.removeTransientEffect(effect);
 
         pawn.removeFromParent();
         pawn.destroy();
@@ -1438,6 +1431,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
     public joinPawnParts(mesh: LitSkinnedMesh): void { this.crowd.joinPawnParts(mesh); }
     public joinPawnBatch(mesh: PawnMesh): void { this.crowd.joinPawnBatch(mesh); }
     public getPawnRange(): number { return this.crowd.getPawnRange(); }
+    public getPawnCount(): number { return this.pawnRenderables.size; }
     public setPawnRange(range: number): void {
         this.crowd.setPawnRange(range);
         this.needsUpdate = true;
@@ -1461,6 +1455,11 @@ export class RenderManager implements IEngineComponent<GameManager> {
     public unregisterHairSimulation(component: HairSimulationComponent): void { this.hairSimulations.delete(component); }
     public queueShaderCompile(root: THREE.Object3D): void { this.sectorWarmup.queueShaderCompile(root); }
 
+    public prepareMount() {
+        this.mountShader ??= createMountShader();
+        return this.sectorWarmup.compileShaders(this.mountShader);
+    }
+
     protected updatePawnPresentation(currentTime: number, deltaTime: number): void {
         const timeDilation = this.level ? this.level.levelInfoActor.getUnrealScriptProperty("TimeDilation") as number : 1;
         this.crowd.updatePawnPresentation(this.player, currentTime, deltaTime, timeDilation);
@@ -1468,9 +1467,11 @@ export class RenderManager implements IEngineComponent<GameManager> {
 
     protected getViewTarget(): THREE.Object3D { return this.localPlayer.getViewTarget(); }
 
-    protected updatePawnVisibility(frustum = this.frustum, origin = this.getViewTarget().getWorldPosition(tmpPawnViewOrigin)): void {
-        const network = this.manGame.getComponent("network");
-        this.crowd.updatePawnVisibility(this.player, frustum, origin, this.frustumCullingEnabled, network.isInWorld(), network.isObserving() || this.manGame.getComponent("input").isCameraInsidePlayer());
+    protected updatePawnVisibility(frustum = this.frustum, origin = this.getViewTarget().getWorldPosition(tmpPawnViewOrigin), cameraPosition = this.camera.position): void {
+        const network = this.manGame.getComponent("network"), inWorld = network.isInWorld();
+        const target = inWorld ? network.actors.objects.get(network.getTargetId())?.actor : null;
+        this.crowd.updatePawnVisibility(this.player, frustum, origin, this.frustumCullingEnabled, inWorld,
+            network.isObserving() || this.manGame.getComponent("input").isCameraInsidePlayer(), cameraPosition, target);
     }
 
     // USkeletalMeshInstance::Render, UnSkeletalMesh.cpp line 4908: zone ambient plus hardware lights.
@@ -1543,6 +1544,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
     public setTextureDetail(detail: number) { setTextureDetail(this.renderer, detail); }
 
     public setSortTransparent(enabled: boolean) {
+        if (!enabled) this.translucentRenderList.clearFrame();
         this.sortTransparent = enabled;
         this.arrSceneSectors.forEach(sector => sector.setSortTransparent(enabled));
     }
@@ -1847,7 +1849,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
             sortTerrainDecorations(bspCullingPosition);
         }
 
-        this.updatePawnVisibility(frustum, viewOrigin);
+        this.updatePawnVisibility(frustum, viewOrigin, camera.position);
         for (const emitter of this.getPhysicsManager().getParticleEmitters()) {
             let sector: SectorObject = null;
             for (let parent = emitter.parent; parent; parent = parent.parent)
@@ -1992,7 +1994,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
 
             if ((child as any).isSkinnedMesh && !(child as any).hasStartedAnimation) {
                 const meshAnimations = (child as any).meshAnimations as Record<string, AnimationClip>;
-                const clip = meshAnimations?.["Wait"] ?? Object.values(meshAnimations ?? {})[0];
+                const clip = meshAnimations?.["Wait"] ?? (meshAnimations && meshAnimations[Object.keys(meshAnimations)[0]]);
 
                 if (clip) this.mixer.clipAction(clip, child).play();
 
@@ -2050,6 +2052,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
             this.isUpdatingMixer = false;
             this.runDeferredMixerOperations();
         }
+        if (this.crowd.isTouch) this.mixer.trimStoppedActions();
 
         const player = this.player, limited = this.projectors.isPawnShadowLimited();
         if (inWorld && !limited && this.hairSimulations.size) player.getWorldPosition(tmpPawnViewOrigin);
@@ -2275,7 +2278,12 @@ export class RenderManager implements IEngineComponent<GameManager> {
         if (!this.isRenderingFrame || document.hidden) return;
 
         const network = this.manGame.getComponent("network");
-        if (network.isWorldLoading() && !network.isInWorld()) return;
+        if (network.isWorldLoading()) {
+            if (!network.isInWorld()) return;
+            // Skip the departing world on touch. Draw the new level under the
+            // cover so the first frame is already available when it lifts.
+            if (isTouchMode() && (!this.level || this.level !== this.getSector(this.player.position))) return;
+        }
 
         this.renderer.info.reset();
         this.postProcessPending = false;
@@ -2536,6 +2544,14 @@ export class RenderManager implements IEngineComponent<GameManager> {
         sector.finishLoading();
     }
 
+    private releaseUnusedAlphaCores(count: number) {
+        for (let i = count; i < this.alphaCoreCount; i++) {
+            const core = this.arrAlphaCores[i];
+            core.object = core.geometry = core.material = core.group = null;
+        }
+        this.alphaCoreCount = count;
+    }
+
     public removeSector(sector: SectorObject) {
         sector.hasFinishedLoading = false;
         sector.traverse(object => {
@@ -2543,6 +2559,14 @@ export class RenderManager implements IEngineComponent<GameManager> {
         });
         this.worldVisibility.removeSector(sector);
         this.terrainDecorationBatcher.removeSector(sector);
+        // Loading can suspend world draws. End an empty frame to release the last
+        // draw items now, keeping the installed sort and skinned mesh hooks.
+        const worldList = this.renderer.renderLists.get(this.scene, 0);
+        worldList.init();
+        worldList.finish();
+        this.releaseUnusedAlphaCores(0);
+        this.terrainDecorationRenderList.clearFrame();
+        this.translucentRenderList.clearFrame();
         this.neighborVisibilitySectors.length = 0;
         this.pawnLightingStates = new WeakMap();
 
@@ -2592,7 +2616,7 @@ export class RenderManager implements IEngineComponent<GameManager> {
         sector.releaseMusicVolumeActors();
         sector.releaseZoneInfoActors();
         sector.traverse(object => {
-            if ((object as TerrainDecoration).isTerrainDecoration) (object as TerrainDecoration).releaseWind();
+            if ((object as TerrainDecoration).isTerrainDecoration) (object as TerrainDecoration).dispose();
             if ((object as any).isTerrain) (object as Terrain).releaseStitching();
             else if ((object as any).isTerrainBatch)
                 for (const terrain of (object as any).sectors as Terrain[]) terrain.releaseStitching();
@@ -2629,10 +2653,11 @@ export class RenderManager implements IEngineComponent<GameManager> {
             node.parent = null;
         }
         sector.children.length = 0;
+        sector.staticMeshMap.clear();
+        releaseSectorLibrary(sector.decodeLibrary);
         sector.decodeLibrary = null;
         sector.staticMeshGroup = null;
         sector.bspGroup = null;
-        sector.zones = null;
         sector.lightList.length = 0;
         sector.celestials.length = 0;
         sector.lensFlares.length = 0;

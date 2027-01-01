@@ -722,13 +722,13 @@ export default class MeshStaticMaterial extends ShaderMaterial {
     public copy(source: this): this {
         const copySource = Object.create(source) as this;
         const uniforms = getLocalUniforms(source.uniforms);
-        const proceduralUniforms: Record<string, THREE.IUniform> = {};
+        const sharedUniforms: Record<string, THREE.IUniform> = {};
         const compressedCubeUniforms: Record<string, THREE.IUniform> = {};
 
         for (const [name, uniform] of Object.entries(uniforms)) {
             const texture = uniform.value as any;
             if (!texture?.isTexture) continue;
-            if (texture.isUpdatable) proceduralUniforms[name] = uniform;
+            if (texture.isUpdatable || name === "swayTable") sharedUniforms[name] = uniform;
             else if (texture.isCompressedCubeTexture) compressedCubeUniforms[name] = { ...uniform };
             else continue;
             delete uniforms[name];
@@ -737,11 +737,11 @@ export default class MeshStaticMaterial extends ShaderMaterial {
         copySource.uniforms = uniforms;
 
         super.copy(copySource);
-        Object.assign(this.uniforms, proceduralUniforms, compressedCubeUniforms);
+        Object.assign(this.uniforms, sharedUniforms, compressedCubeUniforms);
         appendGlobalUniforms(this.uniforms);
 
         for (const [name, uniform] of Object.entries(this.uniforms))
-            if (this.uniforms[`${name}Map`] && !proceduralUniforms[`${name}Map`]) this.uniforms[`${name}Map`].value = uniform.value.map.texture;
+            if (this.uniforms[`${name}Map`] && !sharedUniforms[`${name}Map`]) this.uniforms[`${name}Map`].value = uniform.value.map.texture;
 
         this.sprites = source.sprites;
         this.arrLightmaps = source.arrLightmaps;

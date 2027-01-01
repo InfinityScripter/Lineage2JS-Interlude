@@ -1,3 +1,4 @@
+import { useRussian } from "../preferences";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import NDomLayer, { NDOM_SCROLL_TEXTURES, type NDomButton_T, type NDomScrollPane_T } from "./ndom";
 import { getEnchantChance } from "../game/enchant-tiers";
@@ -134,7 +135,7 @@ export class NCItemEnchantWnd {
         const chance = item && getEnchantChance(item.enchant, item.bodyPart === SLOT_FULL_ARMOR);
 
         this.okButton.setLabel(`${this.layer.getManager().getSysString(SysString_T.OK)}${chance > 0 && chance < 100 ? ` (${chance}%)` : ""}`); // the tooltip may cover the line above
-        this.layer.renderText(this.hint, !item ? this.layer.getManager().getSysString(SysString_T.ChooseEnchantTarget) : chance ? `+${item.enchant} > +${item.enchant + 1}: шанс ${chance}%` : `+${item.enchant}: выше не точится`,
+        this.layer.renderText(this.hint, !item ? this.layer.getManager().getSysString(SysString_T.ChooseEnchantTarget) : chance ? `+${item.enchant} > +${item.enchant + 1}: ${useRussian() ? "шанс" : "chance"} ${chance}%` : `+${item.enchant}: ${useRussian() ? "выше не точится" : "the highest level"}`,
             getEnchantColor(chance ? item.enchant + 1 : 0));
     }
 }

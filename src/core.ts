@@ -52,6 +52,7 @@ export async function startCore(interactive: boolean = true): Promise<RenderMana
         loadBaseModel: true,
         loadStaticModels: true,
         loadExtendedBoneInfluences: true,
+        loadCharacterLods: isTouchMode(),
         loadEmitters: true,
         loadAudio: true,
         _loadEmitterList: [],

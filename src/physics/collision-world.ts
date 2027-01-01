@@ -546,8 +546,20 @@ export class CollisionWorld {
 
     public unregisterPhysicsVolumes(volumes: PhysicsVolume[]): void {
         const level = this.physicsVolumeTrees.get(volumes);
+        // A single cached hit or query can keep the discarded level's object graph alive.
         this.volumeHit.actor = null;
-        for (const result of this.arrCheckResults) result.actor = result.collider = null;
+        this.analyticalBestActor = this.analyticalBestCollider = this.analyticalQuery = null;
+        this.analyticalBestMaterial = undefined;
+        this.analyticalStart = this.analyticalEnd = this.analyticalExtent = null;
+        this.rayQuery.sourceActor = null;
+        for (const query of [this.rayQuery, this.overlapQuery, this.placementQuery]) {
+            query.location = query.extent = zeroExtentVector;
+            query.sourceCollider = query.sourceBody = undefined;
+        }
+        for (const result of this.arrCheckResults) {
+            result.actor = result.collider = null;
+            result.material = undefined;
+        }
         for (const result of this.arrRayResults) result.actor = result.collider = null;
         for (const entry of this.volumeActors.get(volumes) || []) {
             releaseTouching(entry.actor);

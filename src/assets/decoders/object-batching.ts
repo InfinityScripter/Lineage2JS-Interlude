@@ -1,4 +1,5 @@
 import StaticMeshLod from "../../objects/static-mesh-lod";
+import { isTouchMode } from "../../touch/touch-mode";
 import { createStaticMeshTextureBatchJob } from "./static-mesh-texture-batching";
 import { BufferGeometry, BufferAttribute, DataArrayTexture, DynamicDrawUsage, Mesh, Matrix4, Group, Object3D, Material, MeshBasicMaterial, NormalBlending, Quaternion, Vector3 } from "three";
 import { canonicalizeStaticMeshMaterials, decodeStaticMeshMaterial } from "./material-decoder";
@@ -8,7 +9,8 @@ import type MeshTerrainMaterial from "../../materials/mesh-terrain-material/mesh
 import CollidingMesh from "../../objects/colliding-mesh";
 import { SectorObject } from "../../objects/zone-object";
 import { MeshLight_T } from "../../objects/lit-actor";
-import { buildStaticMeshBatchData } from "./batch-data";
+import { buildStaticMeshBatchData, ownBatchDrawBuffers } from "./batch-data";
+import { BatchSway } from "./batch-sway";
 import type { DecodeLibrary, IGeometryDecodeInfo, IBaseObjectOrInstanceDecodeInfo } from "@l2js/engine";
 import type { StaticMeshBatchManifest_T, BatchElement_T, IStaticMeshSwayDecodeInfo, IStaticMeshActorDecodeInfo, ILightInstanceDecodeInfo, IStaticMeshInstanceDecodeInfo } from "@l2js/engine/contracts/mesh";
 import type { CollisionTriangleIndex_T } from "../../objects/objects";
@@ -55,7 +57,8 @@ function createBatchObject(
     collisionIndex: CollisionTriangleIndex_T | null,
     actors: IStaticMeshActorDecodeInfo[],
     perActorAmbient: any[],
-    batchElements: BatchElement_T[]
+    batchElements: BatchElement_T[],
+    brightness: number
 ): CollidingMesh {
     const mergedObject = new CollidingMesh({
         geometry: mergedGeometry,
@@ -74,7 +77,7 @@ function createBatchObject(
     mergedObject.name = name;
     mergedObject.isBatch = true;
     mergedObject.batchActorUuids = actors.map(a => a.uuid);
-    mergedObject.setPerActorAmbient(perActorAmbient);
+    mergedObject.setPerActorAmbient(perActorAmbient, brightness);
     mergedObject.batchElements = batchElements;
     const rangeIgnored = new Uint8Array(mergedGeometry.getAttribute("position").count);
     batchElements.forEach((element, index) => { if (element.isRangeIgnored) rangeIgnored.fill(255, perActorAmbient[index].startVertex, perActorAmbient[index].startVertex + perActorAmbient[index].count); });
@@ -186,7 +189,7 @@ export function decodeStaticMeshInstance(
     const collider = infoGeo.colliderIndices || null;
     const lights = decodeStaticMeshActorLight(library, info.lights);
 
-    return { geometry, materials, collider, lights, staticMeshCollision: infoGeo.staticMeshCollision, collisionIndex: (infoGeo as any).collisionIndex as CollisionTriangleIndex_T };
+    return { geometry, materials, collider, lights, staticMeshCollision: infoGeo.staticMeshCollision, collisionIndex: infoGeo.collisionIndex };
 }
 
 export function createStaticMeshBatchJob(
@@ -208,7 +211,8 @@ function* buildStaticMeshBatch(job: StaticMeshBatchJob_T, batch: StaticMeshBatch
         yield;
         const geometryInfo = library.geometries[batch.geometry];
         const materialInfo = library.materials[batch.materials];
-        const materials = decodeStaticMeshMaterial(library, materialInfo, !!geometryInfo.attributes.colors, !!geometryInfo.attributes.colorsInstance, !!geometryInfo.attributes.sway, false, batch.actors.some(actor => !!actor.instance.mesh.lods))
+        const sway = BatchSway.bind(geometryInfo, geometry) ?? !!geometryInfo.attributes.sway;
+        const materials = decodeStaticMeshMaterial(library, materialInfo, !!geometryInfo.attributes.colors, !!geometryInfo.attributes.colorsInstance, sway, false, batch.actors.some(actor => !!actor.instance.mesh.lods))
             || (new MeshBasicMaterial({ color: 0xff00ff }) as Material);
         yield;
         // The merged light matrix has always been identity (see mergeBatchGeometriesData)
@@ -230,19 +234,21 @@ function* buildStaticMeshBatch(job: StaticMeshBatchJob_T, batch: StaticMeshBatch
             materials,
             lightInfo,
             batch.colliderIndices,
-            (geometryInfo as any).collisionIndex,
+            geometryInfo.collisionIndex,
             batch.actors,
             batch.perActorAmbient,
-            batch.batchElements
+            batch.batchElements,
+            sector.brightness
         );
 
         yield;
+        const deferBillboards = isTouchMode();
         for (let i = 0; i < batch.actors.length; i++) {
             const actor = batch.actors[i];
             if (!actor.instance.mesh.lods) continue;
             tmpLodMatrix.compose(tmpPosition.fromArray(actor.position), tmpQuaternion.fromArray(actor.quaternion), tmpScale.fromArray(actor.scale));
             if (!batchObject.batchLods) batchObject.batchLods = [];
-            batchObject.batchLods[i] = new StaticMeshLod(geometry, actor, batch.perActorAmbient[i].startVertex, library.geometries[actor.instance.mesh.geometry].attributes.positions, tmpLodMatrix);
+            batchObject.batchLods[i] = new StaticMeshLod(geometry, actor, batch.perActorAmbient[i].startVertex, library.geometries[actor.instance.mesh.geometry].attributes.positions, tmpLodMatrix, deferBillboards);
         }
         const source = geometry.index?.array as StaticMeshIndexArray_T;
         yield* batchObject.setCollisionActors(batch.actorColliders, batch.actorColliderIndices);
@@ -252,6 +258,7 @@ function* buildStaticMeshBatch(job: StaticMeshBatchJob_T, batch: StaticMeshBatch
             batchObject.batchIndices = geometryInfo.indices as StaticMeshIndexArray_T;
             makeSortedIndexBuffers(library, batchObject, batch);
         }
+        ownBatchDrawBuffers(library, geometry);
 
         yield;
         staticMeshGroup.add(batchObject);

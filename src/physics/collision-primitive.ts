@@ -297,7 +297,11 @@ function clipGridAxis(start: number, delta: number, min: number, max: number): b
 
     let a = (min - start) / delta, b = (max - start) / delta;
 
-    if (a > b) [a, b] = [b, a];
+    if (a > b) {
+        const first = a;
+        a = b;
+        b = first;
+    }
 
     gridClipT0 = Math.max(gridClipT0, a);
     gridClipT1 = Math.min(gridClipT1, b);

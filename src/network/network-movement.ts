@@ -425,6 +425,10 @@ export class NetworkMovement {
             this.teleportLoading = true;
             render.setZoneMusicEnabled(false);
             this.network.ui.showLoading(true);
+            if (isTouchMode()) {
+                const previous = render.getLevel();
+                if (previous && previous !== sector && !previous.neverUnload) previous.releaseBatchBuffers();
+            }
 
             await this.network.session.waitForWorld(waitForAreaLoad(asset, render,
                 () => this.network.actors.inWorld && generation === this.network.actors.teleportGeneration,

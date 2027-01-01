@@ -21,6 +21,10 @@ export type ISkinnedMeshObjectDecodeInfo = IBaseObjectDecodeInfo & {
     materials?: string;
     skeleton: IBoneDecodeInfo[];
     animations: Record<string, IKeyframeDecodeInfo_T[]>;
+    packedAnimations?: {
+        channels: Pick<IKeyframeDecodeInfo_T, "name" | "type">[];
+        clips: Record<string, { ranges: Uint32Array, samples: Float32Array }>;
+    };
     animationSequences: Record<string, IAnimationSequenceDecodeInfo>;
     animationNotifies: Record<string, IAnimationNotifyDecodeInfo[]>;
     skinNotifies: Record<string, ISkinNotifyDecodeInfo>;
@@ -487,6 +491,28 @@ export abstract class USkeletalMesh extends ULodMesh {
         if (bones2) geometryInfo.attributes.skinIndex2 = bones2;
         if (weights2) geometryInfo.attributes.skinWeight2 = weights2;
 
+        // Character parts receive a single outfit texture from the caller. Multi-section meshes keep their own draws.
+        if (!decodeMaterials && builder.getSettings().loadCharacterLods && skin && groups.length === 1
+            && groups[0][0] === 0 && groups[0][1] === indices.length && section.lodModels.length > 1) {
+            try {
+                const reduced = convertLodModel(section.lodModels.getElem(1), this.lodMeshMaterials.length, this.refSkeleton, maxBoneInfluences, true);
+                const count = reduced.indices.length;
+                if (count > 0 && count < indices.length && count % 3 === 0 && reduced.groups.length === 1
+                    && reduced.groups[0][0] === 0 && reduced.groups[0][1] === count && reduced.groups[0][2] === groups[0][2]) {
+                    geometryInfo.crowdLod = {
+                        attributes: {
+                            positions: reduced.positions, normals: reduced.normals, uvs: reduced.uvs,
+                            skinIndex: reduced.bones, skinWeight: reduced.weights,
+                            skinIndex2: reduced.bones2, skinWeight2: reduced.weights2
+                        },
+                        indices: reduced.indices
+                    };
+                }
+            } catch (error) {
+                console.warn(`Using full detail for '${this.name}': invalid secondary mesh.`, error);
+            }
+        }
+
         if (numInfs > maxBoneInfluences)
             console.warn(`Too many bone influences ${numInfs} > ${maxBoneInfluences} for ${this.name}`);
 
@@ -706,7 +732,12 @@ function getSkinningStreamMaxInfluences(lod: FStaticModelLOD) {
     return numInfs;
 }
 
-function convertSkinningStream(lod: FStaticModelLOD, positions: Float32Array, normals: Float32Array, uvs: Float32Array, bones: SkinIndexArray_T, weights: Float32Array, bones2: SkinIndexArray_T | null, weights2: Float32Array | null, maxBoneInfluences: number) {
+// Validate optional meshes before narrowing to Uint8/16. Otherwise a bad index can wrap to a valid one.
+function checkLodIndex(index: number, count: number) {
+    if (!Number.isInteger(index) || index < 0 || index >= count) throw new Error(`Invalid mesh index ${index} for ${count} entries.`);
+}
+
+function convertSkinningStream(lod: FStaticModelLOD, positions: Float32Array, normals: Float32Array, uvs: Float32Array, bones: SkinIndexArray_T, weights: Float32Array, bones2: SkinIndexArray_T | null, weights2: Float32Array | null, maxBoneInfluences: number, boneCount?: number) {
     const stream = lod.skinningData;
     const wedgeCount = lod.numSoftWedges;
     const dupes: number[] = [];
@@ -775,6 +806,7 @@ function convertSkinningStream(lod: FStaticModelLOD, positions: Float32Array, no
 
             for (let i = 0; i < storedInfluenceCount; i++) {
                 const targetIndex = offsetBone + i % MAX_BONES;
+                if (boneCount !== undefined && arrWeights[i] !== 0) checkLodIndex(arrBones[i], boneCount);
 
                 if (i < MAX_BONES) {
                     bones[targetIndex] = arrBones[i];
@@ -811,7 +843,7 @@ function findRigidBone(section: FSkelMeshSection, refSkeleton: FMeshBone[]) {
     return 0;
 }
 
-function convertLodModel(lod: FStaticModelLOD, materialCount: number, refSkeleton: FMeshBone[], maxBoneInfluences: number) {
+function convertLodModel(lod: FStaticModelLOD, materialCount: number, refSkeleton: FMeshBone[], maxBoneInfluences: number, validateIndices = false) {
     const rigidStream = lod.skinVertexStream.vertices;
     const softCount = lod.numSoftWedges, rigidCount = rigidStream.length;
     const vertexCount = softCount + rigidCount;
@@ -828,7 +860,7 @@ function convertLodModel(lod: FStaticModelLOD, materialCount: number, refSkeleto
     const weights2 = useExtendedBoneInfluences ? new Float32Array(MAX_BONES * vertexCount) : null;
 
     if (softCount > 0)
-        convertSkinningStream(lod, positions, normals, uvs, bones, weights, bones2, weights2, maxBoneInfluences);
+        convertSkinningStream(lod, positions, normals, uvs, bones, weights, bones2, weights2, maxBoneInfluences, validateIndices ? refSkeleton.length : undefined);
 
     for (let i = 0; i < rigidCount; i++) {
         const vertex = rigidStream.getElem(i);
@@ -851,11 +883,17 @@ function convertLodModel(lod: FStaticModelLOD, materialCount: number, refSkeleto
     const IndexConstructor = getTypedArrayConstructor(vertexCount);
     const indices = new IndexConstructor(softIndexCount + rigidIndexCount);
 
-    for (let i = 0; i < softIndexCount; i++)
-        indices[i] = softBuffer.getElem(i);
+    for (let i = 0; i < softIndexCount; i++) {
+        const index = softBuffer.getElem(i);
+        if (validateIndices) checkLodIndex(index, softCount);
+        indices[i] = index;
+    }
 
-    for (let i = 0; i < rigidIndexCount; i++)
-        indices[softIndexCount + i] = softCount + rigidBuffer.getElem(i);
+    for (let i = 0; i < rigidIndexCount; i++) {
+        const index = rigidBuffer.getElem(i);
+        if (validateIndices) checkLodIndex(index, rigidCount);
+        indices[softIndexCount + i] = softCount + index;
+    }
 
     const groups: Vector3Arr[] = [];
 
@@ -869,6 +907,7 @@ function convertLodModel(lod: FStaticModelLOD, materialCount: number, refSkeleto
     for (let i = 0, len = lod.rigidSections.length; i < len; i++) {
         const section = lod.rigidSections[i];
         const boneIndex = findRigidBone(section, refSkeleton);
+        if (validateIndices) checkLodIndex(boneIndex, refSkeleton.length);
 
         for (let vertex = section.minWedgeIndex; vertex <= section.maxWedgeIndex && vertex < rigidCount; vertex++) {
             bones[MAX_BONES * (softCount + vertex)] = boneIndex;

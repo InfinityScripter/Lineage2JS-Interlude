@@ -124,9 +124,12 @@ export class L2Lobby {
             if (close) render.camera.position.lerp(new Vector3(x, y, SELECTED_FLOOR + 71), 0.55);
         } else {
             // ScreenPicture crops from the top. Back up on wide screens and keep the bottom of the frame fixed.
-            const distance = close ? 165 : 355;
+            const distance = close ? 84 : 180;
             const extra = distance * Math.max(0, render.camera.aspect / 2 - 1);
-            const z = SELECTED_FLOOR + (close ? 71 : 42) + extra * Math.tan(SELECT_FOV * Math.PI / 360) / 2;
+            // In the portrait, aim just below eye level even for dwarves and orcs.
+            const actor = close ? this.getCreatePawn() : null;
+            const height = close ? (actor?.parent ? actor.getCollisionHeight() * 1.5 : 34) : 22;
+            const z = SELECTED_FLOOR + height + extra * Math.tan(SELECT_FOV * Math.PI / 360) / 2;
             render.camera.position.set(x + distance + extra, y, z);
             render.camera.lookAt(x, y, z);
         }
@@ -394,7 +397,11 @@ export class L2Lobby {
 
         if (generation !== this.generation) return;
         if (this.previewLoads.get(actor) !== request || actor.parent) return;
-        if (this.isPicture) return this.placePicturePawn(actor);
+        if (this.isPicture) {
+            this.placePicturePawn(actor);
+            if (this.pictureZoomed) this.framePicturePawn(true); // zoom pressed while the model was loading
+            return;
+        }
 
         const height = actor.getCollisionHeight(), radius = actor.getCollisionRadius();
         // SpawnDefaultCharacter 0x1042e6fb..0x1042e7cf traces Z+60 to the row before placement.
@@ -497,12 +504,16 @@ export class L2Lobby {
         await this.spawnPreview(selection.race, selection.isMystic, selection.sex, selection.hairStyle, selection.hairColor, selection.face);
     }
 
-    public rotateCreate(direction: number) { // DefaultCharacterTurn / Stop 0x1042d880 / 0x1042d8d0 use APawn's keyboard rotation.
+    protected getCreatePawn() {
         const selection = this.createSelection;
 
-        if (!selection || selection.sex < 0) return;
+        if (!selection || selection.sex < 0) return null;
 
-        const actor = this.previewPawns.get(this.getPreviewIndex(selection.race as Race_T, selection.isMystic, selection.sex));
+        return this.previewPawns.get(this.getPreviewIndex(selection.race as Race_T, selection.isMystic, selection.sex));
+    }
+
+    public rotateCreate(direction: number) { // DefaultCharacterTurn / Stop 0x1042d880 / 0x1042d8d0 use APawn's keyboard rotation.
+        const actor = this.getCreatePawn();
 
         if (!actor || !actor.parent) return;
 

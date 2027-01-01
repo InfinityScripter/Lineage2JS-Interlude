@@ -50,25 +50,25 @@ export class NCComboBox { // NCComboBox OnCreate 0x100064d0, OnPaint 0x10005e40;
         });
     }
 
-    protected getTextY() { return (COMBO_ROW >> 1) - (this.layer.getManager().canvas.getLineHeight() >> 1); }
+    protected getTextY(height = COMBO_ROW) { return (height >> 1) - (this.layer.getManager().canvas.getLineHeight() >> 1); }
 
-    public setItems(items: string[]) {
+    public setItems(items: string[], rowHeight = COMBO_ROW) {
         this.items = items;
         this.list.replaceChildren();
-        this.layer.place(this.list, 0, this.height, this.width, items.length * COMBO_ROW);
+        this.layer.place(this.list, 0, this.height, this.width, items.length * rowHeight);
 
         items.forEach((item, index) => {
-            const row = this.layer.createWindow(0, index * COMBO_ROW, this.width, COMBO_ROW, this.list);
+            const row = this.layer.createWindow(0, index * rowHeight, this.width, rowHeight, this.list);
 
-            this.layer.tile(row, 0, 0, 8, COMBO_ROW, 0, 0, 8, 17, TEX_TEXTBOX1);
-            this.layer.tile(row, 8, 0, this.width - 16, COMBO_ROW, 0, 0, 8, 17, TEX_TEXTBOX2);
-            this.layer.tile(row, this.width - 8, 0, 8, COMBO_ROW, 0, 0, 8, 17, TEX_TEXTBOX3);
+            this.layer.tile(row, 0, 0, 8, rowHeight, 0, 0, 8, 17, TEX_TEXTBOX1);
+            this.layer.tile(row, 8, 0, this.width - 16, rowHeight, 0, 0, 8, 17, TEX_TEXTBOX2);
+            this.layer.tile(row, this.width - 8, 0, 8, rowHeight, 0, 0, 8, 17, TEX_TEXTBOX3);
 
-            const highlight = [this.layer.tile(row, 1, 0, this.width - 32, 16, 0, 0, 16, 13, TEX_TEXTSELECT), this.layer.tile(row, this.width - 31, 0, 32, 16, 0, 0, 32, 13, TEX_TEXTSELECT2)];
+            const highlight = [this.layer.tile(row, 1, 0, this.width - 32, rowHeight - 1, 0, 0, 16, 13, TEX_TEXTSELECT), this.layer.tile(row, this.width - 31, 0, 32, rowHeight - 1, 0, 0, 32, 13, TEX_TEXTSELECT2)];
 
             for (const element of highlight) element.hidden = true;
 
-            this.layer.text(row, item, TEXT_COLOR, FontType_T.SMALL, 5, this.getTextY());
+            this.layer.text(row, item, TEXT_COLOR, FontType_T.SMALL, 5, this.getTextY(rowHeight));
             row.addEventListener("mouseenter", () => { for (const element of highlight) element.hidden = false; });
             row.addEventListener("mouseleave", () => { for (const element of highlight) element.hidden = true; });
             row.addEventListener("mousedown", event => {

@@ -3,7 +3,8 @@ import MeshStaticMaterial from "../../materials/mesh-static-material/mesh-static
 import _decodeTexture from "./texture-decoder";
 import { copyTextureFiltering, copyTextureLOD, updateTextureFiltering } from "../../materials/texture-settings";
 import { restoreSharedTextureBuffer } from "../decode-worker/decode-worker-client";
-import { Color, CompressedCubeTexture, CubeTexture, DoubleSide, FrontSide, Matrix3, MeshBasicMaterial, Vector2, Vector3, DataTexture, RGBAFormat } from "three";
+import { Color, CompressedCubeTexture, CubeTexture, DoubleSide, FrontSide, Matrix3, MeshBasicMaterial, Vector2, Vector3, DataTexture, FloatType, RGBAFormat } from "three";
+import type { BatchSway } from "./batch-sway";
 import MeshTerrainMaterial from "../../materials/mesh-terrain-material/mesh-terrain-material";
 import type { DecodeLibrary } from "@l2js/engine";
 import type * as MaterialContracts from "@l2js/engine/contracts/material";
@@ -40,7 +41,7 @@ const cacheTexturesByName = new Map<string, WeakCacheEntry_T<MapData_T>>();
 
 // static meshes reuse one material instance per (info, vertexColors, instanced) combo,
 // per-section duplicates otherwise dominate the draw loop with redundant uniform uploads
-const cacheStaticMaterials = new WeakMap<MaterialContracts.IBaseMaterialDecodeInfo, Map<string, THREE.Material | THREE.Material[]>>();
+const cacheStaticMaterials = new WeakMap<MaterialContracts.IBaseMaterialDecodeInfo | BatchSway, Map<string, THREE.Material | THREE.Material[]>>();
 const cacheStaticMaterialsByName = new Map<string, WeakCacheEntry_T<Map<string, THREE.Material | THREE.Material[]>>>();
 const canonicalStaticMaterials = new Map<string, WeakCacheEntry_T<THREE.Material>>();
 const dynamicUniformNames = new Set([
@@ -125,15 +126,17 @@ function applyBasicMeshLod(shader: THREE.WebGLProgramParametersWithUniforms) {
     shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\n#include <static_mesh_lod_fragment>").replace("#include <clipping_planes_fragment>", "#include <clipping_planes_fragment>\ndiscardStaticMeshLod();");
 }
 
-export function decodeStaticMeshMaterial(library: DecodeLibrary, info: MaterialContracts.IBaseMaterialDecodeInfo, vertexColors: boolean, instanced: boolean, sway: boolean, terrainDecoration: boolean = false, lod: boolean = false): THREE.Material | THREE.Material[] {
+export function decodeStaticMeshMaterial(library: DecodeLibrary, info: MaterialContracts.IBaseMaterialDecodeInfo, vertexColors: boolean, instanced: boolean, sway: boolean | BatchSway, terrainDecoration: boolean = false, lod: boolean = false): THREE.Material | THREE.Material[] {
     if (!info) return null;
 
-    const name = info.name;
-    let variants = name ? getWeakCacheValue(cacheStaticMaterialsByName, name) : cacheStaticMaterials.get(info);
+    // A reloaded sector may have the same material name but a new vertex table.
+    const table = typeof sway === "object" ? sway : null;
+    const name = table ? null : info.name;
+    let variants = name ? getWeakCacheValue(cacheStaticMaterialsByName, name) : cacheStaticMaterials.get(table ?? info);
 
     if (!variants) {
         variants = new Map();
-        cacheStaticMaterials.set(info, variants);
+        cacheStaticMaterials.set(table ?? info, variants);
         if (name) setWeakCacheValue(cacheStaticMaterialsByName, name, variants);
     }
 
@@ -142,6 +145,8 @@ export function decodeStaticMeshMaterial(library: DecodeLibrary, info: MaterialC
     if (variants.has(key)) return variants.get(key);
 
     const materials = decodeMaterial(library, info);
+    const wind = table && new DataTexture(table.data, table.width, table.data.length / (4 * table.width), RGBAFormat, FloatType);
+    if (wind) wind.needsUpdate = true;
 
     (materials instanceof Array ? materials : [materials]).forEach((mat: any) => {
         if (!mat) return;
@@ -157,6 +162,10 @@ export function decodeStaticMeshMaterial(library: DecodeLibrary, info: MaterialC
         }
         if (instanced) mat.setInstanced?.();
         if (sway) mat.setSway?.();
+        if (wind && mat.isStaticMeshMaterial) {
+            mat.defines.SWAY_BLOCK_SIZE = table.blockSize;
+            mat.uniforms.swayTable = { value: wind };
+        }
         if (terrainDecoration) mat.setTerrainDecoration?.();
         if (vertexColors) mat.vertexColors = true;
     });

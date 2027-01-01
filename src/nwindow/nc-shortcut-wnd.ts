@@ -1,8 +1,9 @@
-import { preferences } from "../preferences";
+import { preferences, useRussian } from "../preferences";
+import { TOUCH_SHORTCUT_SIZE as TOUCH_SIZE } from "../touch/touch-hud";
 import { SHORTCUT_SLOTS_PER_PAGE, SHORTCUT_PAGE_COUNT } from "../network/game-packets";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import NCTooltip, { type TooltipInfo_T } from "./nc-tooltip";
-import { DigitFont_T } from "./nwindow-canvas";
+import { DigitFont_T, FontType_T } from "./nwindow-canvas";
 import type NCCoolTimeIcon from "./nc-cool-time-icon";
 import type NDomLayer from "./ndom";
 import type { NDomButton_T } from "./ndom";
@@ -42,7 +43,6 @@ const RECT_BARS = [[1, 490], [490, 1]]; // our own button next to the rotate one
 const RECT_LOCK = [[31, 490], [490, 31]];
 const RECT_GRIP = [[0, 0, 46, 12], [0, 0, 12, 46]];
 
-const TOUCH_SIZE = 190;
 const TOUCH_PIVOT = 36; // attack button of the touch controls, from the window corner
 const TOUCH_RINGS = [[70, 5], [116, 7]]; // [radius, slots] around the thumb
 const TOUCH_STEP = 34; // square icons on an arc: neighbours part by a full icon along one axis
@@ -54,11 +54,13 @@ const TOUCH_SLOTS = TOUCH_RINGS.flatMap(([radius, count]) => Array.from({ length
     return [Math.round(TOUCH_SIZE - TOUCH_PIVOT - x) - ICON_SIZE / 2, Math.round(TOUCH_SIZE - TOUCH_PIVOT - y) - ICON_SIZE / 2];
 }));
 
-export type ShortcutEntry_T = { icon: string, label: string, tooltip: string | TooltipInfo_T, skillKey?: string, skillId?: number, isAutoSoulShot?: boolean, isPluginActive?: boolean, acronym?: string };
+export type ShortcutEntry_T = { icon: string, label: string, tooltip: string | TooltipInfo_T, skillKey?: string, skillId?: number, isAutoSoulShot?: boolean, isPluginActive?: boolean, acronym?: string, count?: { value: number, isLow: boolean } };
+
+function formatCount(value: number) { return value < 1e4 ? String(value) : value < 1e6 ? `${Math.trunc(value / 1e3)}K` : `${Math.trunc(value / 1e6)}M`; }
 
 export type ShortcutTouch_T = { scale: number, insetX: number, insetY: number, isMirrored: boolean };
 
-type ShortcutSlot_T = { touch: HTMLDivElement, icon: HTMLDivElement, outline: HTMLDivElement, outlineDown: HTMLDivElement, toggle: HTMLDivElement, acronym: HTMLDivElement, coolTime: HTMLDivElement, fkey: HTMLDivElement, digits: HTMLDivElement, seconds: number, coolTexture: string, coolColor: number };
+type ShortcutSlot_T = { touch: HTMLDivElement, icon: HTMLDivElement, outline: HTMLDivElement, outlineDown: HTMLDivElement, toggle: HTMLDivElement, acronym: HTMLDivElement, coolTime: HTMLDivElement, fkey: HTMLDivElement, count: HTMLDivElement, digits: HTMLDivElement, seconds: number, coolTexture: string, coolColor: number };
 
 export class NCShortCutWnd { // NCShortCutWnd: NCConsole 0x10061d76 SetWindowPos(W - 46, H/2 - 252, 46, 504); paint 0x10106860.
     public static getTextures(): string[] {
@@ -136,9 +138,10 @@ export class NCShortCutWnd { // NCShortCutWnd: NCConsole 0x10061d76 SetWindowPos
             const acronym = layer.createWindow(0, 0, 0, 0, this.element);
             const coolTime = layer.tile(this.element, 0, 0, ICON_SIZE, ICON_SIZE, 0, 0, ICON_SIZE, ICON_SIZE, TEX_OUTLINE);
 
-            this.arrSlots.push({ touch, icon, outline, outlineDown, toggle, acronym, coolTime, fkey: bar ? layer.text(this.element, `${bar === 2 ? "A" : ""}${BAR_KEYS[i]}`, TEXT_COLOR, undefined, 0, 0) : layer.tile(this.element, 0, 0, 16, 16, 0, 0, 16, 16, TEX_FKEYS[i]), digits: layer.digits(this.element, "", NWindowStyle.COOLDOWN_DIGIT_COLOR, DigitFont_T.LARGE, 0, 0), seconds: 0, coolTexture: null, coolColor: NWindowStyle.NO_TINT });
+            this.arrSlots.push({ touch, icon, outline, outlineDown, toggle, acronym, coolTime, fkey: bar ? layer.text(this.element, `${bar === 2 ? "A" : ""}${BAR_KEYS[i]}`, TEXT_COLOR, undefined, 0, 0) : layer.tile(this.element, 0, 0, 16, 16, 0, 0, 16, 16, TEX_FKEYS[i]), count: layer.text(this.element, "", TEXT_COLOR, FontType_T.SMALL, 0, 0), digits: layer.digits(this.element, "", NWindowStyle.COOLDOWN_DIGIT_COLOR, DigitFont_T.LARGE, 0, 0), seconds: 0, coolTexture: null, coolColor: NWindowStyle.NO_TINT });
         }
 
+        for (const { count } of this.arrSlots) count.classList.add("ndom-count");
         this.grip = NCFrameCtrl.createGrip(layer, this.element, 0, 0, 46, 12);
         this.nextButton = layer.button(this.element, 0, 0, 14, 14, TEX_NEXT, `${TEX_NEXT}_down`, null, null, () => this.nextPage());
         this.prevButton = layer.button(this.element, 0, 0, 14, 14, TEX_PREV, `${TEX_PREV}_down`, null, null, () => this.prevPage());
@@ -146,7 +149,7 @@ export class NCShortCutWnd { // NCShortCutWnd: NCConsole 0x10061d76 SetWindowPos
         if (!bar) this.barsButton = layer.button(this.element, 0, 0, 14, 14, TEX_PREV, `${TEX_PREV}_down`, null, null, () => this.onToggleBars?.());
         if (!bar) {
             this.lockButton = layer.button(this.element, 0, 0, 14, 14, TEX_UNLOCK, `${TEX_UNLOCK}_down`, null, null, () => this.toggleLock());
-            layer.tooltip(this.element, this.lockButton, "Lock or unlock the skills on all bars");
+            layer.tooltip(this.element, this.lockButton, useRussian() ? "Закрепить или открепить значки на всех панелях" : "Lock or unlock the skills on all bars");
         }
         this.layoutChildren();
         this.element.addEventListener("mousedown", event => this.onMouseDown(event));
@@ -487,7 +490,7 @@ export class NCShortCutWnd { // NCShortCutWnd: NCConsole 0x10061d76 SetWindowPos
             const slot = this.arrSlots[i], entry = this.entries[this.page * SHORTCUT_SLOTS_PER_PAGE + i];
             const coolTime = entry && this.coolTimes.get(entry.skillId), texture = coolTime && coolTime.texture && this.layer.hasTexture(coolTime.texture) ? coolTime.texture : null, color = coolTime ? coolTime.color : NWindowStyle.NO_TINT;
 
-            this.renderSeconds(slot, i, texture ? coolTime.seconds : 0);
+            this.renderSeconds(slot, i, coolTime?.seconds ?? 0);
             if (texture === slot.coolTexture && color === slot.coolColor) continue;
 
             slot.coolTexture = texture;
@@ -527,7 +530,7 @@ export class NCShortCutWnd { // NCShortCutWnd: NCConsole 0x10061d76 SetWindowPos
             const isPressed = this.isPressed && i === this.pressedSlot;
 
             slot.touch?.classList.toggle("is-empty", !entry);
-            slot.icon.hidden = slot.outline.hidden = slot.outlineDown.hidden = slot.toggle.hidden = true;
+            slot.icon.hidden = slot.outline.hidden = slot.outlineDown.hidden = slot.toggle.hidden = slot.count.hidden = true;
             slot.acronym.replaceChildren();
             slot.coolTexture = null;
             slot.coolColor = NWindowStyle.NO_TINT;
@@ -546,6 +549,13 @@ export class NCShortCutWnd { // NCShortCutWnd: NCConsole 0x10061d76 SetWindowPos
             if (isPressed) this.placeSlotTile(slot.outlineDown, i, -1, -1, 34, TEX_OUTLINE_DOWN);
             if (entry.isAutoSoulShot || entry.isPluginActive || this.activeSkills.has(entry.skillKey)) this.placeSlotTile(slot.toggle, i, 0, 0, ICON_SIZE, TEX_TOGGLE);
 
+            if (entry.count) {
+                const text = formatCount(entry.count.value), [x, y] = this.getSlotOrigin(i);
+
+                slot.count.hidden = false;
+                layer.renderText(slot.count, text, entry.count.isLow ? NWindowStyle.YELLOW_COLOR : TEXT_COLOR);
+                layer.place(slot.count, x + ICON_SIZE - 1 - Math.ceil(layer.measureText(text)), y + ICON_SIZE - layer.getManager().canvas.getLineHeight());
+            }
             if (entry.acronym) {
                 for (let j = 0; j < entry.acronym.length; j++) {
                     const [left, top] = this.getSlotOrigin(i), across = 4 + Math.trunc(j / 2) * 13, along = 4 + j % 2 * 13;

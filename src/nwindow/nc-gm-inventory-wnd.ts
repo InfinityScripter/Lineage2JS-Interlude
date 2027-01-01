@@ -10,8 +10,9 @@ export class NCGMInventoryWnd extends NCInventoryWnd {
     public constructor(layer: NDomLayer) {
         super(layer);
 
-        this.element.children[1].remove();
+        this.frame.remove();
         NCFrameCtrl.createDOM(layer, this.element, 256, "", false, () => this.setVisible(false));
+        this.element.append(this.search.button);
         this.folded.remove();
         this.crystal.hidden = this.trash.hidden = this.sortButton.hidden = true;
         this.weightBar.parentElement.hidden = true;
@@ -53,6 +54,7 @@ export class NCGMInventoryWnd extends NCInventoryWnd {
             this.hideBags();
             this.getBag().hidden = false;
         } else {
+            this.search.close(false);
             this.tooltip.hidden = true;
             this.endDrag();
         }

@@ -23,7 +23,21 @@
     border: 1px solid #4a4232;
 }
 
-.atlas-tools { position: absolute; right: 6px; bottom: 6px; }
+.atlas-tools { position: absolute; right: 6px; bottom: 6px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+
+.atlas-details.atlas-plan {
+    flex: none;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+
+    .atlas-stop { margin-top: 8px; padding: 5px 0; border-top: 1px solid #494336; }
+    .atlas-material { margin-top: 5px; }
+    .atlas-material > :last-child { flex: none; font-variant-numeric: tabular-nums; }
+    .atlas-collected { color: #99dc96; }
+    .atlas-caution { color: #f0b582; }
+    > .atlas-button { width: 100%; margin-top: 14px; }
+    > .atlas-collected { margin-top: 12px; }
+}
 
 .atlas-hint {
     position: absolute;
@@ -123,6 +137,16 @@
 .bots-role { display: flex; gap: 2px; > :first-child { flex: 1; } &.active > .atlas-button { color: #ffd76a; border-color: #b59a5b; } }
 .bots-call { width: 100%; margin: 6px 0; padding: 6px; color: #ffd76a; }
 .bots-hunt { padding: 6px 2px; color: #7dea6a; }
+.bots-potions {
+    margin: 4px 0 6px;
+    padding: 8px;
+    border: 1px solid #494336;
+    background: linear-gradient(110deg, #1d2226, #141519);
+    .atlas-button.active { background: linear-gradient(#55452a, #342c1d); }
+    .bots-note { margin-top: 5px; color: #d0cabe; }
+}
+.bots-potions-title { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; color: #f0d496; }
+.bots-potions-stock { color: #a4d5ff; font-variant-numeric: tabular-nums; &.empty { color: #fcaa8e; } }
 
 .touch-mode .atlas {
     font-size: 14px;

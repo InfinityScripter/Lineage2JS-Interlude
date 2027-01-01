@@ -3,6 +3,7 @@ import type { ParticleMaterialInitSettings_T } from "../../materials/particle-ma
 import { DoubleSide, FrontSide, Mesh } from "three";
 import BaseEmitter from "./base-emitter";
 import InstancedMeshParticles from "./instanced-mesh-particles";
+import { isTouchMode } from "../../touch/touch-mode";
 import type { EmitterConfig_T } from "@l2js/engine/contracts/emitter";
 
 export class MeshEmitter extends BaseEmitter {
@@ -16,6 +17,8 @@ export class MeshEmitter extends BaseEmitter {
 
     public constructor(config: MeshEmitterConfig_T) {
         super(config);
+        // VertMeshEmitter indexes its meshes during simulation, before syncParticles.
+        this.deferParticleMeshes = new.target === MeshEmitter && isTouchMode();
         this.finishConstruction(config);
     }
 
@@ -34,7 +37,7 @@ export class MeshEmitter extends BaseEmitter {
 
         const settings = this.materials[0] as ParticleMaterialInitSettings_T;
 
-        this.isInstancedRendering = this.materials.length === 1 && !(settings as any).isMaterial && settings.blendingMode === "translucent" && !this.isDepthWriting
+        this.isInstancedRendering = this.materials.length === 1 && !(settings as any).isMaterial && (settings.blendingMode === "translucent" || settings.blendingMode === "brighten") && !this.isDepthWriting
             && !(settings.type === "sprite" && settings.sprites.length > 1) && Object.keys(this.geometry.morphAttributes).length === 0; // one draw per emitter only where particle order cannot show
     }
 

@@ -21,7 +21,7 @@ function replaceBoardToken(html: string, index: number, value: string) {
 enum BoardMode_T { Html = 0, MultipartHtml = 1, Thread = 2, Edit = 3 }
 
 export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0, vtable 0x101a8eb0.
-    public boardPending = false;
+    private pendingBoardAction: string = null;
     public onVariableError: (id: number) => void = null;
     public isInvalidVariableName: (value: string) => boolean = null;
     protected readonly arrBoardParts = Array(9).fill("") as string[];
@@ -31,6 +31,16 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
     private travelAfter = 0;
     private pendingTravel: { page: HTMLElement, target: string } = null;
 
+    public get boardPending() { return this.pendingBoardAction != null; }
+    public isRaidMap() { return this.servicePage?.dataset?.service === "raid"; }
+    public isLocatingRaid() { return this.isRaidMap() && this.pendingBoardAction?.startsWith("bypass _bbsraid locate "); }
+
+    // TownGuide sends BuyList or MultiSellList instead of a new board when the merchant is in range.
+    public finishShopList(listId: number) {
+        const choice = listId === 600018 ? "exchange" : String(listId);
+        if (this.pendingBoardAction === "bypass _bbsgmshop;" + choice) this.pendingBoardAction = null;
+    }
+
     public tick(deltaSeconds: number) { // Console Tick 0x1007fa5c: strict greater-than, subtract one interval.
         super.tick(deltaSeconds);
 
@@ -39,7 +49,7 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
         this.boardTimerElapsed = Math.fround(elapsed);
         if (elapsed > period) {
             this.boardTimerElapsed = Math.fround(elapsed - period);
-            this.boardPending = false;
+            this.pendingBoardAction = null;
         }
 
         if (this.pendingTravel) {
@@ -81,15 +91,15 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
 
     public resetBoardFragments() { this.arrBoardCounts.fill(0); }
 
-    public waitForBoard() {
+    public waitForBoard(target = "") {
         this.boardTimerElapsed = 0;
-        this.boardPending = true;
+        this.pendingBoardAction = target;
     }
 
     public cancelPendingAction() {
         if (!this.pendingTravel) return;
         this.pendingTravel = null;
-        this.boardPending = false;
+        this.pendingBoardAction = null;
     }
 
     public dispatchCommand(target: string): number {
@@ -100,8 +110,11 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
     public dispatch(target: string): number {
         if (!target || this.boardPending) return 0;
 
+        // Only navigation and the existing town shortcut can wait out the server's bypass limit.
+        // Never replay a trade, respawn or party command.
         if (this.servicePage && performance.now() < this.travelAfter &&
-            (target === "bypass _bbstop;gatekeeper/main.html" || target.startsWith("bypass _bbsteleport;"))) {
+            (target.startsWith("bypass _bbsteleport;") || /^bypass _bbstop;(gatekeeper|merchant|buffer)\/main\.html$/.test(target) ||
+                target === "bypass _bbsgmshop;mark" || /^bypass _bbsraid( (list|locate \d+) (all|alive|dead) \d+)?$/.test(target))) {
             this.pendingTravel = { page: this.servicePage, target };
             this.waitForBoard();
             return 1;
@@ -110,7 +123,7 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
         this.resetBoardFragments();
         const result = super.dispatch(target);
 
-        if (result === 1) this.waitForBoard();
+        if (result === 1) this.waitForBoard(target);
         return result;
     }
 
@@ -119,7 +132,7 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
         this.cancelPendingAction();
         this.travelAfter = performance.now() + TRAVEL_INTERVAL_MS;
         if (html[0] === "<") {
-            this.boardPending = false;
+            this.pendingBoardAction = null;
             this.boardMode = BoardMode_T.Html;
             await this.setHtml(html);
             return;
@@ -138,7 +151,7 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
 
             this.arrBoardParts.fill("", 6);
             this.arrBoardCounts[2] = 0;
-            this.boardPending = false;
+            this.pendingBoardAction = null;
             this.boardMode = BoardMode_T.MultipartHtml;
             await this.setHtml(content);
         }
@@ -152,7 +165,7 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
             content = replaceBoardToken(content, 19, this.arrBoardParts[3]);
             this.arrBoardParts.fill("", 0, 4);
             this.arrBoardCounts[0] = 0;
-            this.boardPending = false;
+            this.pendingBoardAction = null;
             this.boardMode = BoardMode_T.Thread;
             await this.setHtml(content);
         }
@@ -171,7 +184,7 @@ export class CBBSHtmlViewer extends NCHtmlViewer { // CBBSHtmlViewer 0x10190ee0,
             }
             this.arrBoardParts.fill("", 4, 6);
             this.arrBoardCounts[1] = 0;
-            this.boardPending = false;
+            this.pendingBoardAction = null;
             this.boardMode = BoardMode_T.Edit;
             const serial = this.loadSerial + 1;
 

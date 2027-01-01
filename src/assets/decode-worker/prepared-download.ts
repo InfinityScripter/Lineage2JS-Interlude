@@ -77,13 +77,22 @@ export async function receivePrepared<T>(
 
 const verifiedParts = new Set<string>();
 
+async function matchesHash(bytes: ArrayBuffer, hash: string): Promise<boolean> {
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("") === hash;
+}
+
 async function verified(file: Blob, hash: string): Promise<boolean> {
     const key = file instanceof File ? `${hash}:${file.size}:${file.lastModified}` : null;
     if (key && verifiedParts.has(key)) return true;
-    const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-    const ok = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("") === hash;
-    if (ok && key) verifiedParts.add(key);
-    return ok;
+    const bytes = await file.arrayBuffer();
+    try {
+        const ok = await matchesHash(bytes, hash);
+        if (ok && key) verifiedParts.add(key);
+        return ok;
+    } finally {
+        bytes.transfer?.(0);
+    }
 }
 
 export async function readPreparedPart(part: PreparedPart_T, settings: LoadSettings_T, options: TransferOptions_T = {}): Promise<Blob> {
@@ -104,21 +113,28 @@ export async function readPreparedPart(part: PreparedPart_T, settings: LoadSetti
             }
         }
         if (cachedOnly) return null;
-        const fetchPart = () => receivePrepared(name, bytes, options, body => new Response(body).blob());
+        const fetchPart = () => receivePrepared(name, bytes, options, body => new Response(body).arrayBuffer());
         const data = await fetchPart().catch(error => {
             if (signal?.aborted || !(error instanceof TemporaryResponse || error instanceof TypeError || error instanceof ShortRead)) throw error;
             return fetchPart();
         });
-        if (!await verified(data, hash)) throw new InvalidPreparedSector("Invalid prepared part digest");
-        if (isCacheWritable(settings)) {
-            try {
-                const handle = await (await getWritableCacheDir(settings)).getFileHandle(name, { create: true });
-                const writer = await handle.createWritable();
-                await writeCacheBytes(writer, data);
-                await writer.close();
-                return await handle.getFile();
-            } catch (error) { handleCacheWriteFailure(settings, error); }
+        // Keep one verified payload until the writer has closed, including its final partial write.
+        try {
+            if (!await matchesHash(data, hash)) throw new InvalidPreparedSector("Invalid prepared part digest");
+            if (isCacheWritable(settings)) {
+                try {
+                    const handle = await (await getWritableCacheDir(settings)).getFileHandle(name, { create: true });
+                    const writer = await handle.createWritable();
+                    await writeCacheBytes(writer, new Uint8Array(data));
+                    await writer.close();
+                    const saved = await handle.getFile();
+                    if (saved.size !== bytes) throw new DOMException("Incorrect prepared file size", "NotReadableError");
+                    return saved;
+                } catch (error) { handleCacheWriteFailure(settings, error); }
+            }
+            return new Blob([data]);
+        } finally {
+            data.transfer?.(0);
         }
-        return data;
     }, { signal });
 }

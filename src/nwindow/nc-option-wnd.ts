@@ -1,4 +1,5 @@
 import { isTouchMode, setTouchMode } from "../touch/touch-mode";
+import { useRussian } from "../preferences";
 import { PartyLootType_T } from "../network/game-packets";
 import { type default as NDomLayer, NDOM_SCROLL_TEXTURES, type NDomButton_T, type NDomCheckBox_T, type NDomScrollPane_T } from "./ndom";
 import NCFrameCtrl from "./nc-frame-ctrl";
@@ -30,6 +31,7 @@ export const PAWN_LIMITS = [50, 100, 200, 300, 400, 10000];
 export class NCOptionWnd {
     public static getTextures() { return [TEX_BACK, TEX_TAB_BACK, TEX_TAB, TEX_TAB_SELECTED, TEX_BUTTON, TEX_BUTTON_DOWN, TEX_INITIALIZE, TEX_INITIALIZE_DOWN, "L2UI.Control.CheckBox", "L2UI.ActionWnd.CheckBox_checked", ...NDOM_SCROLL_TEXTURES, ...NCComboBox.getTextures(), ...NCFrameCtrl.getTextures()]; }
     public readonly element: HTMLDivElement;
+    protected readonly isTouch = isTouchMode();
     public getOptions: () => GameOptions_T = null;
     public onApply: (options: GameOptions_T) => void = null;
     public getAudioOptions: () => AudioConfig_T = null;
@@ -287,7 +289,8 @@ export class NCOptionWnd {
         this.pawnRange.element.tabIndex = 0;
         this.pawnRange.element.setAttribute("role", "combobox");
         this.pawnRange.element.setAttribute("aria-label", rangeLabel);
-        const terrainLabel = manager.getSysString(SysString_T.TerrainRange), limitLabel = manager.getSysString(SysString_T.PCNPCLimit);
+        const terrainLabel = manager.getSysString(SysString_T.TerrainRange);
+        const ru = useRussian(), limitLabel = ru ? "Игроки и NPC" : manager.getSysString(SysString_T.PCNPCLimit);
 
         const terrainText = layer.text(this.video, terrainLabel, NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 98 - layer.measureText(terrainLabel), 142);
         this.terrainRange = new NCComboBox(layer, this.video, 107, 139, 125, 17);
@@ -295,7 +298,7 @@ export class NCOptionWnd {
         this.terrainRange.element.setAttribute("aria-label", terrainLabel);
         const limitText = layer.text(this.video, limitLabel, NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 98 - layer.measureText(limitLabel), 180);
         this.pawnLimit = new NCComboBox(layer, this.video, 107, 177, 125, 17);
-        this.pawnLimit.setItems([SysString_T.None, SysString_T.VeryHigh, SysString_T.High, SysString_T.Average, SysString_T.Low, SysString_T.VeryLow].map(id => manager.getSysString(id)));
+        this.pawnLimit.setItems([ru ? "Без лимита" : "No limit", ...PAWN_LIMITS.slice(0, -1).reverse().map(String)], this.isTouch ? 42 : undefined);
         this.pawnLimit.element.setAttribute("aria-label", limitLabel);
         [this.pawnRange, this.terrainRange, this.pawnLimit].forEach((combo, index) => {
             combo.element.tabIndex = 0;
@@ -399,7 +402,7 @@ export class NCOptionWnd {
         this.damageText = layer.checkbox(game, 135, 412, 100, 12, "Battle numbers");
         this.lowHpAlert = layer.checkbox(game, 25, 429, 100, 12, "Red edges at low HP");
         this.invertMouseWheel = layer.checkbox(this.controls, 25, 0, 150, 12, "Invert mouse scroll");
-        const touchControls = layer.checkbox(this.controls, 25, 0, 230, 12, "Touch controls (after page reload)", setTouchMode, isTouchMode());
+        const touchControls = layer.checkbox(this.controls, 25, 0, 230, 12, "Touch controls (after page reload)", setTouchMode, this.isTouch);
         [this.enhancedAudio, ...this.nameChecks, this.autoTrackingPawn, this.useColorCursor, this.arrowMode, this.showZoneTitle, this.enterChatting, this.oldChatting, this.transparencyMode, this.systemMsgWnd, this.systemMsgWndDamage, this.systemMsgWndExpendableItem, this.titleStatus, this.titleStatusCp, this.titleStatusHp, this.titleStatusMp, this.chatTime, this.whisperAlert, this.buffAlert, this.damageText, this.lowHpAlert, this.invertMouseWheel].forEach(checkbox => {
             checkbox.tabIndex = 0;
             checkbox.addEventListener("keydown", event => {
@@ -454,6 +457,7 @@ export class NCOptionWnd {
             [[antiAliasingText, this.antiAliasing.element], [shaderText, this.shader.element], [skillEffectLightingText, this.skillEffectLighting.element], [ambientOcclusionText, this.ambientOcclusion.element], [shadowDistanceText, this.shadowDistance.element], [groundDetailText, this.groundDetail.element], [this.sortTransparent, this.useTrilinear], [this.staticMeshLod, this.lightShafts], [this.enhancedFog]],
             [[scaleText, this.uiScale.element]]
         ]);
+        if (this.isTouch) scaleText.closest<HTMLElement>(".ndom-options-section").hidden = true;
         layoutSections(this.audio, [audioRows]);
         const names = document.createElement("div");
 
@@ -580,9 +584,11 @@ export class NCOptionWnd {
             this.terrainRange.setSelected(5 - this.getFogPreset());
             this.pawnLimit.setSelected(6 - this.getOptions().renderActorLimitOpt);
             this.pawnRange.setSelected(range < 1.5 ? 4 : range < 2 ? 3 : range < 2.5 ? 2 : range < 3 ? 1 : 0);
-            this.uiScales = this.getUIScales();
-            this.uiScale.setItems(this.uiScales.map(scale => `${scale * 100}%`));
-            this.uiScale.setSelected(this.uiScales.indexOf(this.getUIScale()));
+            if (!this.isTouch) {
+                this.uiScales = this.getUIScales();
+                this.uiScale.setItems(this.uiScales.map(scale => `${scale * 100}%`));
+                this.uiScale.setSelected(this.uiScales.indexOf(this.getUIScale()));
+            }
 
             const options = this.getOptions();
 
@@ -644,6 +650,8 @@ export class NCOptionWnd {
                 combo.setSelected(selected);
             });
             this.selectTab(this.selectedTab);
+            // Touch layout sizes windows by their declared height. Options grow with their content.
+            if (this.isTouch) this.element.style.height = this.element.offsetHeight + "px";
             this.layer.activate(this.element);
         } else if (this.element.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
     }
@@ -848,7 +856,7 @@ export class NCOptionWnd {
         this.onApplyGamma(gamma === GAMMA_STEPS.length ? 0 : GAMMA_STEPS[gamma]);
         this.onApplyFogPreset(5 - this.terrainRange.getSelected());
         this.onApplyPawnRange(PAWN_RANGES[this.pawnRange.getSelected()]);
-        this.onApplyUIScale(this.uiScales[this.uiScale.getSelected()]);
+        if (!this.isTouch) this.onApplyUIScale(this.uiScales[this.uiScale.getSelected()]);
         this.updatePartyLootControl();
         if (!this.lootEnabled) {
             this.lootType = this.getOptions().partyLooting;

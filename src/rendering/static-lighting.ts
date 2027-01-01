@@ -6,7 +6,9 @@ import { resolveShaderIncludes } from "../materials/shader-chunks/register-chunk
 const VERTEX_SHADER = resolveShaderIncludes(VERTEX_SOURCE);
 const FRAGMENT_SHADER = "#version 300 es\nprecision highp float;out vec4 color;void main(){color=vec4(0.0);}";
 
-type StaticLightingJob_T = { gl: WebGL2RenderingContext, output: WebGLBuffer, sync: WebGLSync, values: Uint32Array, count: number, matrix: Matrix4, table: Float32Array, release(): void, dispose(): void };
+type StaticLightingJob_T = { gl: WebGL2RenderingContext, output: WebGLBuffer, sync: WebGLSync, values: Uint32Array, count: number, matrix: Matrix4, table: Float32Array, target: Uint8ClampedArray, deadline: number, release(): void, dispose(): void };
+const STATIC_LIGHTING_WAIT_MS = 3000;
+const cpuTargets = new WeakSet<Uint8ClampedArray>();
 const cacheJobs = new WeakMap<Uint8ClampedArray, StaticLightingJob_T>();
 const cachePrograms = new WeakMap<WebGL2RenderingContext, WebGLProgram>();
 const pendingJobs = new Set<StaticLightingJob_T>();
@@ -64,7 +66,7 @@ function getProgram(renderer: WebGLRenderer): WebGLProgram {
 
 function storeJob(renderer: WebGLRenderer, geometry: BufferGeometry, target: Uint8ClampedArray, output: WebGLBuffer, sync: WebGLSync, matrix: Matrix4, table: Float32Array): void {
     const gl = renderer.getContext() as WebGL2RenderingContext;
-    const job: StaticLightingJob_T = { gl, output, sync, values: null, count: geometry.getAttribute("position").count, matrix: matrix.clone(), table, release, dispose };
+    const job: StaticLightingJob_T = { gl, output, sync, values: null, count: geometry.getAttribute("position").count, matrix: matrix.clone(), table, target, deadline: performance.now() + STATIC_LIGHTING_WAIT_MS, release, dispose };
 
     function release(): void {
         if (!pendingJobs.delete(job)) return;
@@ -94,7 +96,16 @@ export function pollStaticLighting(): void {
             continue;
         }
         const status = gl.clientWaitSync(job.sync, 0, 0);
-        if (status === gl.TIMEOUT_EXPIRED) continue;
+        if (status === gl.TIMEOUT_EXPIRED) {
+            if (performance.now() >= job.deadline) {
+                // A fence that never signals must not hold up the whole map.
+                // Retrying this target on the GPU would submit the same job again.
+                cpuTargets.add(job.target);
+                job.dispose();
+                console.warn("Static lighting timed out. Finishing this mesh on the CPU.");
+            }
+            continue;
+        }
 
         try {
             if (status === gl.WAIT_FAILED) throw new Error(`Static lighting fence wait failed.`);
@@ -121,6 +132,7 @@ export function pollStaticLighting(): void {
 export function computeStaticLighting(renderer: WebGLRenderer, geometry: BufferGeometry, matrix: Matrix4, lights: LightEntry_T[], glow: Float32Array, target: Uint8ClampedArray, prepared: { offsets: Uint32Array, indices: Uint16Array | Uint32Array }): boolean | null {
     const gl = renderer.getContext() as WebGL2RenderingContext;
     if (gl.isContextLost()) return null;
+    if (cpuTargets.has(target)) return false;
 
     const count = geometry.getAttribute("position").count;
     const { offsets, indices } = prepared;

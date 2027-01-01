@@ -1,4 +1,5 @@
 import type { GuidePlace_T, WorldGuide_T } from "../assets/decode-worker/decode-protocol";
+import { HIDDEN_RAIDS } from "./map-places";
 import type { BossRecord_T } from "../network/game-packets";
 import NCComboBox from "./nc-combo-box";
 import NCFrameCtrl from "./nc-frame-ctrl";
@@ -20,7 +21,6 @@ const COLUMNS: [number, SysString_T, boolean?][][] = [
     [[174, SysString_T.RegionName], [154, SysString_T.PetitionType], [116, SysString_T.AffiliatedTerritory]]
 ];
 const RAIDS_DELAY = 5000; // the original asks the server at most once in five seconds
-const HIDDEN_RAIDS = [29066, 29067]; // Antharas has three entries, the list shows only the strongest one
 
 /** Quests, hunting zones, raids and regions of the world, GuideWnd.uc of the Interlude client. */
 export class NCGuideWnd {

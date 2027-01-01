@@ -2,9 +2,9 @@ import { BufferAttribute, LessEqualDepth, Material, NormalBlending, BufferGeomet
 import MeshStaticMaterial, { MAX_HARDWARE_LIGHTS } from "../materials/mesh-static-material/mesh-static-material";
 import { copyTextureFiltering, copyTextureLOD, getTextureLODBounds } from "../materials/texture-settings";
 import RangeAllocator from "../utils/range-allocator";
-import boneAtlas from "./bone-atlas";
+import boneAtlas, { uploadFloatRows } from "./bone-atlas";
 import { canBatchPawnMaterial, getPawnTexture, getPawnTextures, packPawnMaterial, type PawnMesh } from "./pawn-mesh";
-import type LitSkinnedMesh from "./lit-skinned-mesh";
+import type { LitSkinnedMesh, PawnGeometry_T } from "./lit-skinned-mesh";
 import type { RenderItem } from "three/src/renderers/webgl/WebGLRenderLists.js";
 
 const DATA_WIDTH = 1024;
@@ -12,6 +12,8 @@ const STATIC_TEXELS = 12;
 const DRAW_TEXELS = 10;
 const LIGHT_TEXELS = 2 + MAX_HARDWARE_LIGHTS * 4;
 const STATIC_PARTS = 256;
+const TOUCH_VERTICES = 1 << 14;
+const TOUCH_INDICES = 1 << 16;
 const ARRAY_LAYERS = 4096;
 const PLAIN_SLOTS = 4;
 const arrPoolAttributes: [string, number, Float32ArrayConstructor | Uint16ArrayConstructor, boolean][] = [["position", 3, Float32Array, true], ["normal", 3, Float32Array, true], ["uv", 2, Float32Array, true], ["skinIndex", 4, Uint16Array, true], ["skinWeight", 4, Float32Array, true], ["skinIndex2", 4, Uint16Array, false], ["skinWeight2", 4, Float32Array, false]];
@@ -19,7 +21,7 @@ const tmpWhite = new Vector3(1, 1, 1);
 const tmpMaps = [0, 0, 0, 0];
 const joiningPart = {} as PawnCrowdPart_T;
 
-type PawnCrowdRange_T = { vertexStart: number, vertexCount: number, indexStart: number, indexCount: number, extendedWeights: boolean, references: number };
+type PawnCrowdRange_T = { geometry: BufferGeometry, vertexStart: number, vertexCount: number, indexStart: number, indexCount: number, extendedWeights: boolean, references: number, lod?: PawnCrowdRange_T };
 type PawnCrowdLayer_T = { array: PawnTextureArray, layer: number, references: number };
 type PawnCrowdPart_T = PawnCrowdEntry_T & { material: MeshStaticMaterial, orderedTextures?: Texture[] };
 type PawnCrowdItem_T = Omit<RenderItem, "group"> & { group: THREE.GeometryGroup };
@@ -118,11 +120,11 @@ class PawnTextureArray {
     protected readonly sources: CompressedTexture[] = [];
     protected readonly arrPending: number[] = [];
 
-    public constructor(key: string, source: CompressedTexture, limit: number) {
+    public constructor(key: string, source: CompressedTexture, limit: number, protected readonly isTouch: boolean) {
 
         this.key = key;
         this.limit = limit;
-        this.depth = Math.min(16, limit);
+        this.depth = Math.min(isTouch ? 4 : 16, limit);
         this.texture = this.createTexture(source);
     }
 
@@ -159,9 +161,25 @@ class PawnTextureArray {
         return layer;
     }
 
-    public free(layer: number): void { this.sources[layer] = null; }
+    public free(layer: number): boolean {
+        this.sources[layer] = null;
+        if (!this.isTouch) return false;
+
+        // Layers are encoded in live draw data. Only remove vacant layers at the end.
+        while (this.sources.length && !this.sources[this.sources.length - 1]) this.sources.pop();
+        if (this.sources.length) return false;
+
+        this.texture.dispose();
+        return true;
+    }
 
     public upload(renderer: WebGLRenderer): void {
+        // Wait for this frame's joins and leaves before shrinking, with headroom for new arrivals.
+        if (this.isTouch && this.depth > 4 && this.sources.length <= this.depth / 4) {
+            this.depth = Math.max(4, 2 ** Math.ceil(Math.log2(this.sources.length)));
+            this.texture.dispose();
+            this.texture = this.createTexture(this.sources[this.sources.length - 1]);
+        }
         const properties = renderer.properties.get(this.texture) as { __webglTexture: WebGLTexture };
 
         if (!properties.__webglTexture) { // first use, array growth or a restored context
@@ -297,8 +315,8 @@ export class PawnCrowd extends Object3D {
     protected readonly cacheRanges = new Map<BufferGeometry, PawnCrowdRange_T>();
     protected readonly cacheLayers = new Map<Texture, PawnCrowdLayer_T>();
     protected readonly arrays = new Map<string, PawnTextureArray[]>();
-    protected readonly vertices = new RangeAllocator(1 << 17);
-    protected readonly indices = new RangeAllocator(1 << 19);
+    protected readonly vertices: RangeAllocator;
+    protected readonly indices: RangeAllocator;
     protected readonly statics = new RangeAllocator(STATIC_PARTS * 4);
     protected pool: Record<string, Float32Array | Uint16Array> = {};
     protected poolIndex: Uint32Array;
@@ -314,13 +332,15 @@ export class PawnCrowd extends Object3D {
     protected isLayoutDirty: boolean = false;
     protected isStaticDirty: boolean = false;
 
-    public constructor(protected readonly renderer: WebGLRenderer) {
+    public constructor(protected readonly renderer: WebGLRenderer, protected readonly isTouch: boolean) {
         super();
 
         const gl = renderer.getContext() as WebGL2RenderingContext;
 
         this.name = "PawnCrowd";
         this.matrixAutoUpdate = false;
+        this.vertices = new RangeAllocator(isTouch ? TOUCH_VERTICES : 1 << 17);
+        this.indices = new RangeAllocator(isTouch ? TOUCH_INDICES : 1 << 19);
         this.slots = Math.min(renderer.capabilities.maxTextures - 4, 28) - PLAIN_SLOTS;
         this.layerLimit = Math.min(gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), ARRAY_LAYERS);
 
@@ -348,30 +368,37 @@ export class PawnCrowd extends Object3D {
         while (vertices - this.vertices.getCapacity() < vertexCount) vertices *= 2;
         while (indices - this.indices.getCapacity() < indexCount) indices *= 2;
 
-        if (vertices > this.vertices.getCapacity()) {
+        if (vertices > this.vertices.getCapacity()) this.vertices.grow(vertices);
+        if (indices > this.indices.getCapacity()) this.indices.grow(indices);
+        this.resizePool();
+    }
+
+    protected resizePool(): void {
+        const vertices = this.vertices.getCapacity(), indices = this.indices.getCapacity();
+
+        if (vertices !== this.geometry.getAttribute("position").count) {
             for (const [name, size, ArrayType] of arrPoolAttributes) {
                 const array = new ArrayType(vertices * size);
 
-                array.set(this.pool[name]);
+                array.set(this.pool[name].subarray(0, array.length));
                 this.pool[name] = array;
             }
-            this.vertices.grow(vertices);
         }
 
-        if (indices > this.indices.getCapacity()) {
+        if (indices !== this.poolIndex.length) {
             const index = new Uint32Array(indices);
 
-            index.set(this.poolIndex);
+            index.set(this.poolIndex.subarray(0, indices));
             this.poolIndex = index;
-            this.indices.grow(indices);
         }
 
         this.geometry.dispose();
         this.geometry = this.createGeometry();
         for (const group of this.groups) group.geometry = this.geometry;
+        for (const run of this.orderedRuns) run.item.geometry = this.geometry;
     }
 
-    protected retainGeometry(source: BufferGeometry): PawnCrowdRange_T {
+    protected retainGeometry(source: PawnGeometry_T): PawnCrowdRange_T {
         let range = this.cacheRanges.get(source);
 
         if (range) {
@@ -405,16 +432,23 @@ export class PawnCrowd extends Object3D {
         this.geometry.index.addUpdateRange(indexStart, indexCount);
         this.geometry.index.needsUpdate = true;
 
-        range = { vertexStart, vertexCount, indexStart, indexCount, extendedWeights: source.hasAttribute("skinWeight2"), references: 1 };
+        range = { geometry: source, vertexStart, vertexCount, indexStart, indexCount, extendedWeights: source.hasAttribute("skinWeight2"), references: 1 };
         this.cacheRanges.set(source, range);
+        // A shared full mesh owns just one extra range, regardless of the number of actors wearing it.
+        const lod = source.crowdLod;
+        if (lod && isPoolable(lod) && lod.index.count > 0 && lod.index.count < indexCount && lod.index.count % 3 === 0) {
+            const vertices = lod.getAttribute("position").count;
+            if (lod.index.array.every(i => i < vertices)) range.lod = this.retainGeometry(lod);
+        }
         return range;
     }
 
-    protected releaseGeometry(source: BufferGeometry): void {
+    protected releaseGeometry(source: PawnGeometry_T): void {
         const range = this.cacheRanges.get(source)!;
 
         if (--range.references > 0) return;
 
+        if (range.lod) this.releaseGeometry(range.lod.geometry);
         this.vertices.free(range.vertexStart, range.vertexCount);
         this.indices.free(range.indexStart, range.indexCount);
         this.cacheRanges.delete(source);
@@ -440,7 +474,7 @@ export class PawnCrowd extends Object3D {
         }
 
         if (!entry) {
-            const array = new PawnTextureArray(key, source, this.layerLimit);
+            const array = new PawnTextureArray(key, source, this.layerLimit, this.isTouch);
 
             arrays.push(array);
             entry = { array, layer: array.allocate(source), references: 1 };
@@ -455,7 +489,11 @@ export class PawnCrowd extends Object3D {
 
         if (--entry.references > 0) return;
 
-        entry.array.free(entry.layer);
+        if (entry.array.free(entry.layer)) {
+            const arrays = this.arrays.get(entry.array.key);
+            arrays.splice(arrays.indexOf(entry.array), 1);
+            if (!arrays.length) this.arrays.delete(entry.array.key);
+        }
         this.cacheLayers.delete(texture);
     }
 
@@ -584,6 +622,11 @@ export class PawnCrowd extends Object3D {
     }
 
     protected updateLayout(): void {
+        if (this.isTouch) {
+            const vertices = this.vertices.trim(TOUCH_VERTICES), indices = this.indices.trim(TOUCH_INDICES);
+            if (vertices || indices) this.resizePool();
+        }
+
         let base = 0;
 
         for (const group of this.groups) {
@@ -702,7 +745,11 @@ export class PawnCrowd extends Object3D {
         data[offset + 36] = entry.staticStart + index * STATIC_TEXELS;
         data[offset + 37] = light;
         data[offset + 38] = side;
-        const range = entry.ranges[index];
+        let range = entry.ranges[index];
+        if (range.lod && source.actorRenderable?.lowDetail && !start && count === range.indexCount) {
+            range = range.lod;
+            count = range.indexCount;
+        }
         data[offset + 39] = range.extendedWeights ? 1 : 0;
         group.starts[draw] = (range.indexStart + start) * 4;
         group.counts[draw] = count;
@@ -897,7 +944,9 @@ export class PawnCrowd extends Object3D {
             this.isFlushed = true;
             this.isAtlasReady = boneAtlas.upload(renderer);
             for (const arrays of this.arrays.values()) for (const array of arrays) array.upload(renderer);
-            this.dynamicTexture.needsUpdate = true;
+            // Draw slots precede the lights. Nothing in this frame reads the unused rows after the last light.
+            const used = this.lightBase + this.lightCount * LIGHT_TEXELS;
+            uploadFloatRows(renderer, this.dynamicTexture, 0, Math.ceil(used / DATA_WIDTH) - 1);
             if (this.isStaticDirty) {
                 this.staticTexture.needsUpdate = true;
                 this.isStaticDirty = false;

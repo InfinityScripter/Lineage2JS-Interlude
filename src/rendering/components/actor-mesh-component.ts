@@ -20,7 +20,7 @@ export class ActorMeshComponent extends ObjectComponent<MeshActor_T> {
     protected skins: string[] = null;
     protected readonly meshResources = new Set<Material | Texture>();
 
-    public constructor(library: DecodeLibrary, renderManager: RenderManager) {
+    public constructor(library: DecodeLibrary, renderManager: RenderManager, private readonly appearance?: () => LitSkinnedMesh) {
         super();
 
         this.library = library;
@@ -54,7 +54,7 @@ export class ActorMeshComponent extends ObjectComponent<MeshActor_T> {
 
         if (!info) throw new Error(`Actor mesh '${meshPath}' has not been decoded.`);
 
-        this.mesh = decodeSkinnedMesh(this.library, info, skins);
+        this.mesh = this.appearance ? this.appearance() : decodeSkinnedMesh(this.library, info, skins);
         // LocalSpaceSkeleton poses exclude the mesh transform; retain its origin and rotation outside skinning.
         for (const inverse of this.mesh.skeleton.boneInverses) inverse.multiply(this.mesh.bindMatrix);
         this.mesh.bind(this.mesh.skeleton as LocalSpaceSkeleton, tmpIdentity);

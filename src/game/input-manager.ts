@@ -320,6 +320,10 @@ export class InputManager implements IEngineComponent<GameManager> {
             event.stopPropagation();
             this.manGame.getComponent("ui").toggleDebugView();
         }, true);
+        // A chat field can catch keyup after a movement key was pressed in the world.
+        window.addEventListener("keyup", event => {
+            if (this.keyboardMovingKeys.size) this.handleKeyboardMove(event, false);
+        }, true);
         window.addEventListener("keyup", this.keyUpHandler);
         window.addEventListener("blur", () => {
             this.releaseKeyboardMovingKeys();
@@ -1594,8 +1598,6 @@ export class InputManager implements IEngineComponent<GameManager> {
     }
 
     protected onHandleKeyUp(event: KeyboardEvent): void {
-        if (this.handleKeyboardMove(event, false)) return;
-
         switch (event.key.toLowerCase()) {
             case "c":
                 const target = event.target as HTMLElement;

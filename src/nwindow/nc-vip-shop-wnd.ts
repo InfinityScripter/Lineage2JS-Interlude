@@ -1,3 +1,4 @@
+import { useRussian } from "../preferences";
 import getCrystalGradeSymbol from "./item-symbol";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import NDomLayer, { NDOM_EDIT_TEXTURES, NDOM_SCROLL_TEXTURES, type NDomEdit_T, type NDomScrollPane_T } from "./ndom";
@@ -45,6 +46,7 @@ export class NCVIPShopWnd {
         this.catalog = layer.scrollPane(this.element, 9, 48, 240, 314, 35);
         this.products = layer.scrollPane(this.element, 262, 45, 244, 150, 15, true);
         this.ingredients = layer.scrollPane(this.element, 262, 217, 244, 150, 15, true);
+        this.products.dataset.step = this.ingredients.dataset.step = "45"; // one wheel notch
         this.products.addEventListener("scroll", () => this.updateProductVisibility());
         this.quantity = layer.edit(this.element, 165, 374, 63, 17, false, 0, true);
         this.quantity.input.inputMode = "numeric";
@@ -56,7 +58,7 @@ export class NCVIPShopWnd {
             const label = (item: MultiSellItem_T) => (item.count * amount).toLocaleString("ru") + " × " + layer.getManager().strings.itemNames[item.itemId];
             const summary = entry.products.length === 1 && entry.ingredients.length === 1
                 ? label(entry.products[0]) + "\n− " + label(entry.ingredients[0])
-                : "Количество обменов   " + amount;
+                : (useRussian() ? "Количество обменов   " : "Exchanges   ") + amount;
 
             this.onConfirm?.(this.listId, entry.entryId, amount, summary);
         });
@@ -70,7 +72,7 @@ export class NCVIPShopWnd {
             else {
                 this.products.content.replaceChildren();
                 this.ingredients.content.replaceChildren();
-                if (entry) layer.text(this.ingredients.content, "Проверь количество (1–10 000)", NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 8, 8);
+                if (entry) layer.text(this.ingredients.content, useRussian() ? "Проверь количество (1–10 000)" : "Enter a quantity from 1 to 10,000", NWindowStyle.DEFAULT_COLOR, FontType_T.SMALL, 8, 8);
             }
         };
         layer.button(this.element, 387, 372, 76, 23, "L2UI_CH3.Button.Btn1_Normal", "L2UI_CH3.Button.Btn1_NormalOn", null, layer.getManager().getSysString(SysString_T.Cancel), () => this.setVisible(false));

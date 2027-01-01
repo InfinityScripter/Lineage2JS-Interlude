@@ -6,6 +6,7 @@ import NetworkMonRace from "./network-mon-race";
 import NetworkEventMatch from "./network-event-match";
 import NetworkCombat from "./network-combat";
 import NetworkItems from "./network-items";
+import { HuntPotions } from "./hunt-potions";
 import NetworkCommunity from "./network-community";
 import { Raycaster, Vector3, type Object3D } from "three";
 import BaseActor from "../base-actor";
@@ -46,6 +47,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
     public readonly monRace = new NetworkMonRace(this);
     public readonly combat = new NetworkCombat(this);
     public readonly items = new NetworkItems(this);
+    public readonly huntPotions = new HuntPotions(this);
     public readonly community = new NetworkCommunity(this);
     protected manGame: GameManager;
     public ui: GameGUI_T = null;
@@ -124,7 +126,10 @@ export class NetworkManager implements IEngineComponent<GameManager> {
     public deleteCharacter(slot: number) { return this.session.deleteCharacter(slot); }
     public restoreCharacter(slot: number) { return this.session.restoreCharacter(slot); }
 
-    public say(text: string, type: GamePackets.Say2_T, target: string = null) { return this.session.game.say2(text, type, target); }
+    public say(text: string, type: GamePackets.Say2_T, target: string = null) {
+        this.huntPotions.onChat(text, type);
+        return this.session.game.say2(text, type, target);
+    }
 
     public expandCommandTokens(tokens: string[]): string[] {
         for (let i = 1; i < tokens.length; i++) {
@@ -578,8 +583,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
         render.setZoneMusicEnabled(false);
 
         for (const object of this.actors.objects.values()) {
-            object.isRemoved = true;
-            object.resolveActor(null);
+            this.actors.markObjectRemoved(object);
 
             if (object.actor && object.kind !== "user") render.removePawn(object.actor);
         }
@@ -615,6 +619,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
         this.gnoCategory = this.gnoElapsed = 0;
         this.gnoObjectId = -1;
         this.items.inventory.clear();
+        this.huntPotions.reset();
         this.items.resetShortCuts();
         this.items.autoSoulShots.clear();
         this.ui.setInventoryOrderOwner(null, 0);
@@ -702,6 +707,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
         this.movement.observation = null;
         this.movement.specialCamera = null;
         this.movement.cameraMode = 0;
+        this.community.localDestination = null;
         this.community.questArrowDestination = null;
         this.community.isQuestArrowOn = false;
         this.manGame.getComponent("render").questArrow.reset();
@@ -1393,7 +1399,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
         return this.combat.useSkill(id, ctrl, shift);
     }
 
-    public useAction(id: ActionType_T, ctrl: boolean = false, shift: boolean = false, radius: number = 200) {
+    public useAction(id: ActionType_T, ctrl: boolean = false, shift: boolean = false, radius: number = 200, attackerFirst = false) {
         if (!this.actors.inWorld) return 0;
 
         const category = this.ui.getStrings().actions[id]?.category;
@@ -1420,7 +1426,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
             }
             case ActionType_T.targetnext: {
                 const selected = this.actors.objects.get(this.getTargetId());
-                const next = this.getNextEnemy(radius, selected && selected.actor ? selected.objectId : -1);
+                const next = attackerFirst && this.combat.getNearestAttacker(radius) || this.getNextEnemy(radius, selected && selected.actor ? selected.objectId : -1);
 
                 if (next) {
                     this.nextTargetLock = true;
@@ -1823,7 +1829,7 @@ export class NetworkManager implements IEngineComponent<GameManager> {
 
     public cannotMoveAnymore(isHitWall = false) { return this.movement.cannotMoveAnymore(isHitWall); }
 
-    public getNameplates(): Nameplate_T[] { return this.actors.getNameplates(); }
+    public getNameplates(reuse?: WeakMap<BaseActor, Nameplate_T>): Nameplate_T[] { return this.actors.getNameplates(reuse); }
 }
 
 export default NetworkManager;

@@ -39,7 +39,8 @@ type State_T = {
     cursor: number,
     cullBackfaces: boolean
 };
-type DynamicOwner_T = { owner: Owner_T, state: State_T, stamp: number, distance: number, key: number, items: any[] };
+// Pawns survive a teleport. Only keep an index into this frame, never their last translucent sector.
+type DynamicOwner_T = { owner: Owner_T, stateIndex: number, stamp: number, distance: number, key: number, items: any[] };
 
 export class TranslucentRenderList {
     protected readonly cacheStates = new WeakMap<SectorObject, State_T>();
@@ -134,10 +135,10 @@ export class TranslucentRenderList {
         let entry = this.cacheActors.get(actor);
         if (entry && entry.stamp === this.stamp) return entry;
         if (!entry) {
-            entry = { owner: { index: -1, center: new Vector3(), radius: 0, path: 1, leaves: [], parts: [], count: 0, ordinals: new Map() }, state: null, stamp: -1, distance: 0, key: 0, items: [] };
+            entry = { owner: { index: -1, center: new Vector3(), radius: 0, path: 1, leaves: [], parts: [], count: 0, ordinals: new Map() }, stateIndex: -1, stamp: -1, distance: 0, key: 0, items: [] };
             this.cacheActors.set(actor, entry);
         }
-        entry.state = null;
+        entry.stateIndex = -1;
         entry.items.length = 0;
         const owner = entry.owner;
         owner.count = 0; owner.leaves.length = 0;
@@ -165,7 +166,8 @@ export class TranslucentRenderList {
         owner.radius = Math.fround(Math.fround(Math.sqrt(radiusSquared)) * BOUNDING_RADIUS_SCALE); // Core 0x1015079b..0x101507b5.
         actor.getWorldPosition(tmpPosition);
         const sectorX = Math.trunc(Math.trunc(Math.fround(tmpPosition.x)) / 32768 + 20), sectorY = Math.trunc(Math.trunc(Math.fround(tmpPosition.y)) / 32768 + 18);
-        for (const state of this.arrStates) {
+        for (let i = 0; i < this.arrStates.length; i++) {
+            const state = this.arrStates[i];
             if (state.sector.index.x !== sectorX || state.sector.index.y !== sectorY || !state.nodes.length) continue;
 
             arrNodes.length = 0; arrNodes.push(0);
@@ -191,7 +193,7 @@ export class TranslucentRenderList {
                 state.leaves[leaf].push(index);
                 state.dynamicLeaves.add(leaf);
             }
-            entry.state = state;
+            entry.stateIndex = i;
             return entry;
         }
         return entry;
@@ -301,7 +303,7 @@ export class TranslucentRenderList {
                 const ordinal = pawn ? item.material.blending === NormalBlending ? 0 : 1 : item.renderOrder;
                 this.add(
                     item,
-                    actor ? actor.state : null,
+                    actor && actor.stateIndex >= 0 ? this.arrStates[actor.stateIndex] : null,
                     actor ? actor.owner : null,
                     -1,
                     item.group ? item.group.start : 0,
@@ -377,6 +379,17 @@ export class TranslucentRenderList {
         for (const emitter of this.arrSortedDeferred) for (const item of emitter.items) items[worldCount++] = item;
         for (const item of this.arrNameplates) items[worldCount++] = item;
         this.arrDeferred.length = this.arrSortedDeferred.length = this.arrNameplates.length = 0;
+        this.releaseUnused(count, oldPartCount);
+    }
+
+    // Loading a new map or turning off sorting can leave the last frame in the pool indefinitely.
+    public clearFrame() {
+        const oldPartCount = this.partCount;
+        this.partCount = this.arrStates.length = 0;
+        this.releaseUnused(0, oldPartCount);
+    }
+
+    private releaseUnused(count: number, oldPartCount: number) {
         for (let i = count; i < this.previousOutputCount; i++) {
             const item = this.arrOutput[i];
             item.object = item.geometry = item.material = item.emitter = null;

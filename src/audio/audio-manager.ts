@@ -4,7 +4,8 @@ import { Object3D, Vector3 } from "three";
 import { randInt } from "three/src/math/MathUtils";
 import type AmbientSoundComponent from "./components/ambient-sound-component";
 import fetchAsset from "../assets/asset-source";
-import MusicSource from "./music-source";
+import MusicSource, { listenForAudioGesture } from "./music-source";
+import { isTouchMode } from "../touch/touch-mode";
 import SoundOcclusion, { SoundRegion } from "./sound-occlusion";
 import type RenderManager from "../rendering/render-manager";
 import type { SectorObject } from "../objects/zone-object";
@@ -68,7 +69,7 @@ type AmbientInfo_T = {
 
 type StereoNodes_T = { splitter: ChannelSplitterNode, left: GainNode, right: GainNode, merger: ChannelMergerNode };
 type ReflectionNodes_T = { send: GainNode, pan: StereoPannerNode };
-type ChannelNodes_T = { region: SoundRegion, filter?: BiquadFilterNode, cutoff: number, blocked: boolean, gain: GainNode, stereo: StereoNodes_T, position: Vector3, refDistance: number, maxDistance: number, owner: Object3D, offset: Vector3, volume: number, actorRange: number };
+type ChannelNodes_T = { region: SoundRegion, filter?: BiquadFilterNode, cutoff: number, blocked: boolean, gain: GainNode, stereo: StereoNodes_T, position: Vector3, refDistance: number, maxDistance: number, owner: WeakRef<Object3D>, offset: Vector3, volume: number, actorRange: number };
 
 type AmbientChannel_T = {
     source?: AudioBufferSourceNode,
@@ -84,6 +85,7 @@ type MusicBuffer_T = { path: string, pending: Promise<Blob | null> };
 type SoundData_T = string | Uint8Array | Blob;
 
 export class AudioManager implements IEngineComponent<GameManager> {
+    protected readonly isTouch = isTouchMode();
     protected readonly musicFiles: Record<number, string[]> = {};
     protected audioContext: AudioContext;
     protected masterGain: GainNode;
@@ -117,6 +119,7 @@ export class AudioManager implements IEngineComponent<GameManager> {
     protected oggVoiceGainNode: GainNode;
     protected unlocked = false;
     protected currentSource?: MusicSource;
+    private directMusicNode?: MediaElementAudioSourceNode;
     protected currentGain?: GainNode;
     protected musicSources = new Map<MusicSource, GainNode>();
     protected readonly preparedMusicSources = new Set<MusicSource>();
@@ -233,6 +236,7 @@ export class AudioManager implements IEngineComponent<GameManager> {
         this.backgroundMusicGainNode.gain.value = active || this.backgroundAudio === "all" ? 1 : 0;
         this.backgroundSoundGainNode.gain.value = active || this.backgroundAudio === "all" || this.backgroundAudio === "notices" ? 1 : 0;
         this.backgroundWorldGainNode.gain.value = this.backgroundSoundGainNode.gain.value;
+        if (active) this.resumeAudio();
     }
 
     public markCombatSounds(object: Object3D): void { object.traverse(child => this.combatSoundObjects.add(child)); }
@@ -484,7 +488,7 @@ export class AudioManager implements IEngineComponent<GameManager> {
             return;
         }
 
-        if (!isForced && this.playingIndex !== undefined && (this.currentSource || this.nextMusicTrackTime !== undefined)) {
+        if (!isForced && this.unlocked && !this.currentSource?.waitingForGesture && this.playingIndex !== undefined && (this.currentSource || this.nextMusicTrackTime !== undefined)) {
             // console.log(`[Music] Queuing track ${index} (not forced)`);
             this.currentIndex = index;
             this.currentIsLooped = isLooped;
@@ -499,19 +503,26 @@ export class AudioManager implements IEngineComponent<GameManager> {
         await this.ensureUnlocked();
         if (this.currentPlayId !== playId) return;
 
-        const wasPlaying = !!this.currentSource || (this.fadeEndTime !== undefined && time < this.fadeEndTime);
+        const direct = typeof index === "string";
+        const fading = this.fadeEndTime !== undefined && (time < this.fadeEndTime || (direct && this.musicSources.size > 0));
+        const wasPlaying = (!!this.currentSource && !this.currentSource.waitingForGesture) || fading;
 
         await this.stopMusicInternal(time);
+        if (this.currentPlayId !== playId) return;
 
         this.currentIndex = index;
         this.playingIndex = index;
         this.currentIsLooped = isLooped;
 
-        if (wasPlaying && isForced) {
-            // console.log(`[Music] Fading out old track, scheduling ${index} in 500ms...`);
-            this.nextMusicTrackTime = time + 500;
+        if (!this.unlocked || (wasPlaying && isForced)) {
+            // While the browser blocks audio, keep only the latest request, without loading it.
+            const startTime = direct ? this.fadeEndTime ?? time : time + 500;
+            this.nextMusicTrackTime = this.unlocked ? startTime : time;
             this.nextMusicPlayId = playId;
-            this.preloadNext(index);
+            // WebKit grants playback per element. Fetch the next file during the fade,
+            // but wait for the playing element to be released before opening the stream.
+            if (this.unlocked && direct) await this.loadMusicBuffer(index);
+            else if (this.unlocked) this.preloadNext(index);
             return;
         }
 
@@ -597,6 +608,7 @@ export class AudioManager implements IEngineComponent<GameManager> {
         this.currentIndex = undefined;
         this.currentIsLooped = false;
         this.nextBuffer = undefined;
+        if (this.currentSource?.waitingForGesture) this.currentSource.stop();
     }
 
     protected async playBuffer(source: MusicSource) {
@@ -651,7 +663,9 @@ export class AudioManager implements IEngineComponent<GameManager> {
         for (const nodes of this.arrActorChannels) { // ALAudio.dll UALAudioSubsystem::Update 0x1000d1ea..0x1000d217
             if (!nodes.actorRange) continue;
 
-            nodes.owner.getWorldPosition(nodes.position).add(nodes.offset);
+            const actor = nodes.owner.deref();
+            if (!actor) continue;
+            actor.getWorldPosition(nodes.position).add(nodes.offset);
             this.updateSoundPan(nodes);
         }
 
@@ -662,7 +676,9 @@ export class AudioManager implements IEngineComponent<GameManager> {
             void this.playRequestedVoice(request.path, request.isStream, request.id);
         }
 
-        if (this.nextMusicTrackTime !== undefined && currentTime >= this.nextMusicTrackTime) {
+        if (this.unlocked && this.nextMusicTrackTime !== undefined && currentTime >= this.nextMusicTrackTime) {
+            // The game clock can pass the fade deadline before the audio clock does.
+            if (typeof this.currentIndex === "string" && this.fadeEndTime !== undefined && this.musicSources.size) return;
             const playId = this.nextMusicPlayId;
             this.nextMusicTrackTime = undefined;
             this.nextMusicPlayId = undefined;
@@ -825,7 +841,11 @@ export class AudioManager implements IEngineComponent<GameManager> {
         const playId = this.currentPlayId, buffer = await this.loadMusicBuffer(path);
         if (!buffer || playId !== this.currentPlayId) return null;
 
-        const source = new MusicSource(this.audioContext, path, buffer);
+        // A prepared stream already owns its element, even before play(). Never retarget it.
+        const direct = typeof this.currentIndex === "string" && !this.preparedMusicSources.size;
+        const node = (direct && this.directMusicNode) || this.audioContext.createMediaElementSource(new Audio());
+        if (direct) this.directMusicNode = node;
+        const source = new MusicSource(node, path, buffer);
         this.preparedMusicSources.add(source);
         source.onended = () => {
             this.preparedMusicSources.delete(source);
@@ -862,24 +882,30 @@ export class AudioManager implements IEngineComponent<GameManager> {
     }
 
     protected setupUnlock() {
-        const unlock = async () => {
-            if (this.unlocked) return;
+        const cancel = listenForAudioGesture(async () => {
+            if (this.audioContext.state === "closed") return cancel();
+            if (this.unlocked) return this.resumeAudio();
             try {
-                await this.audioContext.resume();
-            } finally {
-                this.unlocked = true;
-                window.removeEventListener("pointerdown", unlock);
-                window.removeEventListener("keydown", unlock);
+                await this.ensureUnlocked();
+            } catch (error) {
+                console.warn("Audio context could not resume", error);
             }
-        };
-        window.addEventListener("pointerdown", unlock);
-        window.addEventListener("keydown", unlock);
+        });
+    }
+
+    protected resumeAudio() { // Phones stop the sound for a call or a locked screen and do not start it again.
+        if (!this.unlocked || this.audioContext.state === "closed") return;
+        if (this.audioContext.state !== "running") void this.audioContext.resume().catch(() => {});
+        this.currentSource?.resume();
     }
 
     protected async ensureUnlocked() {
-        if (!this.unlocked) {
+        if (this.unlocked) return;
+        try {
             await this.audioContext.resume();
             this.unlocked = true;
+        } catch (error) {
+            if (error?.name !== "NotAllowedError") throw error;
         }
     }
 
@@ -941,18 +967,16 @@ export class AudioManager implements IEngineComponent<GameManager> {
     }
 
     public updateAmbientSounds(currentTime: number, px: number, py: number, pz: number, vx: number, vy: number, vz: number, isSoundDay: boolean, isSoundNight: boolean, isSubmerged: boolean): void {
-        const moved = px !== this.ambientPosition.x || py !== this.ambientPosition.y || pz !== this.ambientPosition.z;
-        this.ambientPosition.set(px, py, pz);
-
         if (this.gameManager.isWorldLoading()) {
             for (const id of this.activeAmbientSounds.keys()) this.stopAmbientSound(id);
             return;
         }
 
-        // A pending resume can keep decoded loops from previous maps alive until the first tap.
-        // The next frame after unlock will pick the sounds at the current position.
-        if (!this.unlocked && this.audioContext.state !== "running") return;
+        // On first unlock or after an interruption, pick sounds at the current position.
+        if (this.audioContext.state !== "running") return;
 
+        const moved = px !== this.ambientPosition.x || py !== this.ambientPosition.y || pz !== this.ambientPosition.z;
+        this.ambientPosition.set(px, py, pz);
         const updatePan = moved || this.ambientRollOff !== this.alAudio.rollOff;
         this.ambientRollOff = this.alAudio.rollOff;
         const candidates = this.ambientCandidates;
@@ -1116,7 +1140,7 @@ export class AudioManager implements IEngineComponent<GameManager> {
 
         const buffer = await pendingBuffer;
         if (this.activeAmbientSounds.get(id) !== entry) return;
-        if (!buffer) {
+        if (!buffer || this.audioContext.state !== "running") {
             this.activeAmbientSounds.delete(id);
             return;
         }
@@ -1335,6 +1359,11 @@ export class AudioManager implements IEngineComponent<GameManager> {
         if (owner && !soundName) throw new Error(`Actor sound requires its sound name.`);
         if (skipIfPlaying && owner && this.isPlaying(owner, soundName)) return;
 
+        // A stopped clock cannot play this cue. Touch also skips preloading before
+        // unlock, except when an effect needs the sound's duration for its timing.
+        const isMuted = this.audioContext.state !== "running";
+        if (isMuted && !onStarted && (this.unlocked || this.isTouch)) return;
+
         const soundId = soundName && soundName.toLowerCase();
 
         const sourcePosition = position as any;
@@ -1347,12 +1376,10 @@ export class AudioManager implements IEngineComponent<GameManager> {
         if (owner) owner.getWorldPosition(tmpPosition);
         const dx = x - tmpPosition.x, dy = y - tmpPosition.y, dz = z - tmpPosition.z;
 
-        const pendingBuffer = typeof dataUri === "string" ? this.loadAmbientBuffer(dataUri, "one-shot") : this.loadSoundBuffer(dataUri);
-        const isMuted = !this.unlocked && this.audioContext.state !== "running"; // before the first tap: waiting here would keep the actor and its level in memory and play everything at once later
-        const buffer = await pendingBuffer;
+        const buffer = await (typeof dataUri === "string" ? this.loadAmbientBuffer(dataUri, "one-shot") : this.loadSoundBuffer(dataUri));
         // SpawnNTransientEffect 0x104ca91e uses USound.Duration independently of playback.
         if (buffer && onStarted) onStarted(buffer.duration);
-        if (isMuted) return;
+        if (isMuted || this.audioContext.state !== "running") return;
         if (!buffer || this.gameManager.isWorldLoading()) return;
         if (skipIfPlaying && owner && this.isPlaying(owner, soundName)) return;
 
@@ -1385,21 +1412,24 @@ export class AudioManager implements IEngineComponent<GameManager> {
             source.onended = null; // Chromium can dispatch ended twice after stop().
             source.disconnect();
             this.releaseChannelNodes(nodes);
-            if (owner) {
+            if (nodes.owner) {
+                const actor = nodes.owner.deref();
                 nodes.owner = null;
                 this.arrActorChannels.splice(this.arrActorChannels.indexOf(nodes), 1);
+                if (!actor) return;
 
-                const sounds = this.activeOneShotSounds.get(owner)!, count = sounds.get(soundId)! - 1;
+                const sounds = this.activeOneShotSounds.get(actor)!, count = sounds.get(soundId)! - 1;
 
                 if (count > 0) sounds.set(soundId, count);
                 else sounds.delete(soundId);
-                if (sounds.size === 0) this.activeOneShotSounds.delete(owner);
+                if (sounds.size === 0) this.activeOneShotSounds.delete(actor);
             }
         };
 
         source.start(0);
         if (owner) {
-            nodes.owner = owner;
+            // A voice can outlive its pawn, especially if the audio clock stops during playback.
+            nodes.owner = new WeakRef(owner);
             nodes.offset.set(dx, dy, dz);
             this.arrActorChannels.push(nodes);
 

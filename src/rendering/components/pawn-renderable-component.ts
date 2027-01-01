@@ -1,9 +1,10 @@
-import { Box3, CustomBlending, DstColorFactor, Material, Matrix4, Mesh, NormalBlending, Sphere, SrcAlphaFactor, Vector3, type Object3D } from "three";
+import { Box3, CustomBlending, DoubleSide, DstColorFactor, Float32BufferAttribute, Material, Matrix4, Mesh, NormalBlending, SkinnedMesh, Sphere, SrcAlphaFactor, Vector3, type Object3D } from "three";
 import { COMPONENT_EVENT_NOT_HANDLED, ComponentEventResult_T, ObjectComponent } from "../../game/components";
 import { MESHES_CHANGED_EVENT, MESH_SCALE_CHANGED_EVENT } from "../../objects/components/animation-component";
 import { PAWN_COLLISION_SIZE_CHANGED_EVENT, type PawnMovementComponent } from "../../physics/components/pawn-movement-component";
 import type { CollisionQuery_T } from "../../physics/collision-world";
 import type BaseActor from "../../base-actor";
+import type { IDecodedParameter } from "../../assets/unreal/un-material";
 import type RenderManager from "../render-manager";
 import GLOBAL_UNIFORMS from "../../materials/global-uniforms";
 import PawnMesh, { createPawnMeshes } from "../../objects/pawn-mesh";
@@ -53,10 +54,44 @@ function transformBox(box: Box3, e: ArrayLike<number>, target: Box3): Box3 {
     return target;
 }
 
+function prepareSkinMaterial(mat: MeshStaticMaterial, singleSkin: boolean): void {
+    if (singleSkin && !mat.uniforms.pawnSkinAtlasOffset) {
+        mat.defines.USE_PAWN_SKIN_ATLAS = "";
+        mat.uniforms.pawnSkinAtlasOffset = { value: -1 };
+        mat.needsUpdate = true;
+    }
+    if ("USE_TEX_MODIFIER" in mat.defines) return;
+
+    mat.defines.USE_TEX_MODIFIER = "";
+    if (mat.transparent) {
+        if (mat.blending === CustomBlending && mat.blendSrc !== SrcAlphaFactor)
+            mat.defines.PAWN_FADE_NEUTRAL = mat.blendSrc === DstColorFactor ? "0.5" : "0.0";
+        else mat.defines.USE_PAWN_ALPHA_BLEND = "";
+    }
+    mat.needsUpdate = true;
+}
+
+export function createMountShader() {
+    const map: IDecodedParameter = { uniforms: { map: { texture: null, size: null } }, isUsingMap: true, defines: {}, transformType: "none" };
+    const material = new MeshStaticMaterial({
+        diffuse: map, opacity: map, specularMask: map, side: DoubleSide, blendingMode: "normal",
+        specular: { ...map, transformType: "envMap", defines: { USE_ENVMAP: "", ENVMAP_MODE_REFLECTION: "", USE_ENVMAP_CAMERA: "" } },
+        transparent: true, depthWrite: true, depthTest: true, visible: true, modulateStaticLighting2X: false
+    }).setActorLit();
+    prepareSkinMaterial(material, true);
+    const mesh = new SkinnedMesh(undefined, material);
+    const empty = new Float32BufferAttribute([], 3);
+    mesh.geometry.setAttribute("position", empty);
+    mesh.geometry.setAttribute("normal", empty);
+    return mesh;
+}
+
 export class PawnRenderableComponent extends ObjectComponent<BaseActor> {
     protected static sunlightIndex = 0;
     public readonly componentName = "pawnRenderable";
     public isRendered: boolean = false;
+    public lowDetail: boolean = false;
+    public isDistant: boolean = false;
     protected readonly meshRenderCallbacks = new WeakMap<Mesh, { before: Mesh["onBeforeRender"], after: Mesh["onAfterRender"] }>();
     public readonly texModifierColor = new Vector3(1, 1, 1);
     protected readonly renderManager: RenderManager;
@@ -67,9 +102,10 @@ export class PawnRenderableComponent extends ObjectComponent<BaseActor> {
     protected readonly boundsMatrix = new Matrix4();
     protected boundsNeedUpdate = true;
     protected readonly predictedBox = new Box3();
-    protected ambientSector: SectorObject = null;
+    // A pawn can outlive its map. Object3D ids also distinguish two loads of the same sector.
+    protected ambientSectorId = -1;
     protected readonly ambientZone = { isSunAffected: false, ambient: [0, 0, 0], leaves: [] as number[], permeatingLights: [] as string[], version: 0 };
-    protected sunlightSector: SectorObject = null;
+    protected sunlightSectorId = -1;
     // 137 and 350 are coprime so consecutive spawns spread across the full interval.
     protected readonly sunlightPhase = PawnRenderableComponent.sunlightIndex++ * 137 % SUNLIGHT_UPDATE_TIME;
     protected sunlightTraceTime = -Infinity;
@@ -300,7 +336,9 @@ export class PawnRenderableComponent extends ObjectComponent<BaseActor> {
         // APawn::CreateSkin 0x8b56e4..0x8b57aa; decoded meshes precede this render preparation phase.
         if (pawn.getUnrealScriptProperty("LoadingResourceRef") === 0) {
             pawn.setUnrealScriptProperty("LoadingResourceRef", -1);
-            if (this.renderManager.getParent().getComponent("network")?.isInWorld()) {
+            const localMount = pawn === this.renderManager.player && pawn.ridePawn !== null;
+            if (localMount) this.joinCrowd();
+            else if (this.renderManager.getParent().getComponent("network")?.isInWorld()) {
                 this.setActorViewType(EActorViewType_T.EAVT_Spawning);
                 this.setAlphaTexModifier(1);
             }
@@ -342,6 +380,12 @@ export class PawnRenderableComponent extends ObjectComponent<BaseActor> {
         return undefined;
     }
 
+    protected joinCrowd(): void {
+        for (const batch of this.batches) this.renderManager.joinPawnBatch(batch);
+        for (const mesh of [...this.meshes, ...this.equipmentMeshes])
+            if ((mesh as LitSkinnedMesh).isLitSkinnedMesh && mesh.layers.mask !== 0) this.renderManager.joinPawnParts(mesh as LitSkinnedMesh);
+    }
+
     protected setMeshes(meshes: Mesh[]): void {
         const alpha = this.texModifierAlpha, wasRendered = Math.fround(GLOBAL_UNIFORMS.globalTimeSeconds.value) - this.lastRenderTime < 0.1;
         this.clearAlphaTexModifier();
@@ -358,11 +402,8 @@ export class PawnRenderableComponent extends ObjectComponent<BaseActor> {
             for (const batch of this.batches) {
                 this.getParent().add(batch);
                 this.renderManager.retainGeometry(batch.geometry);
-                if (wasRendered) this.renderManager.joinPawnBatch(batch); // a pawn on screen would miss a frame while its new meshes wait to join the crowd
             }
-            if (wasRendered)
-                for (const mesh of [...meshes, ...this.equipmentMeshes])
-                    if ((mesh as LitSkinnedMesh).isLitSkinnedMesh && mesh.layers.mask !== 0) this.renderManager.joinPawnParts(mesh as LitSkinnedMesh);
+            if (wasRendered) this.joinCrowd();
         } finally {
             for (const geometry of geometries) this.renderManager.releaseGeometry(geometry);
         }
@@ -375,20 +416,7 @@ export class PawnRenderableComponent extends ObjectComponent<BaseActor> {
             for (const material of skins ? materials.concat(Object.values(skins)) : materials) {
                 const mat = material as MeshStaticMaterial;
                 if (!mat?.isStaticMeshMaterial) continue;
-                if ((mesh as LitSkinnedMesh).isLitSkinnedMesh && !(mesh as PawnMesh).isPawnMesh && !mat.uniforms.pawnSkinAtlasOffset) {
-                    mat.defines.USE_PAWN_SKIN_ATLAS = "";
-                    mat.uniforms.pawnSkinAtlasOffset = { value: -1 };
-                    mat.needsUpdate = true;
-                }
-                if ("USE_TEX_MODIFIER" in mat.defines) continue;
-
-                mat.defines.USE_TEX_MODIFIER = "";
-                if (mat.transparent) {
-                    if (mat.blending === CustomBlending && mat.blendSrc !== SrcAlphaFactor)
-                        mat.defines.PAWN_FADE_NEUTRAL = mat.blendSrc === DstColorFactor ? "0.5" : "0.0";
-                    else mat.defines.USE_PAWN_ALPHA_BLEND = "";
-                }
-                mat.needsUpdate = true;
+                prepareSkinMaterial(mat, (mesh as LitSkinnedMesh).isLitSkinnedMesh && !(mesh as PawnMesh).isPawnMesh);
             }
 
             mesh.onBeforeRender = (_renderer, scene, _camera, _geometry, material) => {
@@ -535,9 +563,9 @@ export class PawnRenderableComponent extends ObjectComponent<BaseActor> {
         const pawn = this.getParent();
         if (!pawn.getUnrealScriptProperty("bUnlitCheck")) return true;
 
-        if (this.sunlightSector !== sector) {
-            if (this.sunlightSector) pawn.setUnrealScriptProperty("bCulledSunlight", false);
-            this.sunlightSector = sector;
+        if (this.sunlightSectorId !== sector.id) {
+            if (this.sunlightSectorId !== -1) pawn.setUnrealScriptProperty("bCulledSunlight", false);
+            this.sunlightSectorId = sector.id;
             this.sunlightTraceTime = -Infinity;
             this.sunlightVisible = this.lastSunlightVisible = false;
         }
@@ -585,12 +613,12 @@ export class PawnRenderableComponent extends ObjectComponent<BaseActor> {
     public getAmbientZone(sector: SectorObject) {
         const bounds = this.getRenderBox();
 
-        if (this.ambientSector === sector && this.predictedBox.containsBox(bounds)) return this.ambientZone;
+        if (this.ambientSectorId === sector.id && this.predictedBox.containsBox(bounds)) return this.ambientZone;
 
         const parent = this.getParent();
         const zone = this.ambientZone;
 
-        this.ambientSector = sector;
+        this.ambientSectorId = sector.id;
         this.predictedBox.copy(bounds);
         // AActor::UpdateRenderData 0x7cfdac..0x7cfdf5 retains leaves until the render box leaves this margin.
         if (parent.getComponent<PawnMovementComponent>("pawnMovement").getPhysicsMode() !== "none") this.predictedBox.expandByScalar(128);

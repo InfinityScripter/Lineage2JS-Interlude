@@ -63,6 +63,7 @@ export class LocalSpaceSkeleton extends Skeleton {
     public static nextRenderFrame: number = 0;
     public mesh: SkinnedMesh = null;
     public posePaused: boolean = false;
+    public poseHeld: boolean = false; // the last pose serves this frame too, only the attachments follow the moving mesh
     public rootBoneSource: Bone = null;
     public isAtlasPacked: boolean = false;
     public atlasOffset: number = -1;
@@ -181,7 +182,7 @@ export class LocalSpaceSkeleton extends Skeleton {
     }
 
     protected getBonePose(index: number, target: Matrix4): void {
-        evaluateDeferredPose(this.mesh);
+        if (!this.poseHeld) evaluateDeferredPose(this.mesh);
         if (this.rootBoneSource) evaluateDeferredPose(getBoneMesh(this.rootBoneSource));
 
         let isLazy = false;
@@ -252,7 +253,8 @@ export class LocalSpaceSkeleton extends Skeleton {
             bone.add(anchor);
             anchor.add(object);
         } else bone.add(object);
-        bone.updateWorldMatrix = () => { this.getBoneWorldMatrix(index, bone.matrixWorld); };
+        // The bone can outlive the newest attachment. Do not share the anchor's closure over object.
+        bone.updateWorldMatrix = this.getBoneWorldMatrix.bind(this, index, bone.matrixWorld);
 
         if (attachment) {
             attachment.bone = index;
@@ -324,17 +326,25 @@ export class LocalSpaceSkeleton extends Skeleton {
         if (this.parents === null) this.claimBones();
         if (this.posePaused) return;
 
-        evaluateDeferredPose(this.mesh, this.activeBones === null);
-        if (this.activeBones === null) this.clipPose = null; // every bone was just posed, the mixer samples again on its next steady frame
+        const held = this.poseHeld && this.isAtlasPacked && this.activeBones !== null;
+
+        if (!held) {
+            evaluateDeferredPose(this.mesh, this.activeBones === null);
+            if (this.activeBones === null) this.clipPose = null; // every bone was just posed, the mixer samples again on its next steady frame
+        }
 
         if (this.isAtlasPacked) {
-            this.writeAtlasPose();
+            if (!held) this.writeAtlasPose();
             this.isMatrixStale = true;
             this.atlasAttachmentsResolved = false;
             this.updateAtlasAttachments();
         } else this.updateMatrices();
 
         this.poseFrame = LocalSpaceSkeleton.renderFrame;
+    }
+
+    public holdPose(held: boolean): void {
+        this.poseHeld = held && this.isAtlasPacked && this.ownsBones && !this.rootBoneSource;
     }
 
     public resolveMatrices(): void {

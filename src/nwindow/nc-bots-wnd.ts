@@ -1,9 +1,11 @@
 import { Say2_T } from "../network/game-packets";
+import { useRussian } from "../preferences";
+import type { HuntPotions, PotionMode } from "../network/hunt-potions";
 import type NDomLayer from "./ndom";
 import NCFrameCtrl from "./nc-frame-ctrl";
 import type { WindowAction_T } from "../game/window-key-bindings";
 
-export type BotsWindow_T = Extract<WindowAction_T, "atlas" | "stores" | "map"> | "shop" | "buffer";
+export type BotsWindow_T = Extract<WindowAction_T, "atlas" | "stores" | "map"> | "shop" | "buffer" | "adventure";
 type Row_T = { label: string, note: string, text?: string, type?: Say2_T, window?: BotsWindow_T };
 
 const { ALL, SHOUT, PARTY } = Say2_T;
@@ -49,9 +51,7 @@ const TABS: [string, (string | Row_T)[]][] = [
         { label: "Настройки охоты", note: "Текущий набор, цели, дистанция и лечение", text: ".play" },
         { label: "Выбрать вручную", note: "Правка выключит автоподбор. Чтобы включить его снова, нажми «Подобрать умения» и подтверди замену.", text: ".playskills" },
         { label: "Бафы", note: "Магу для каста и урона выбери Mage. У городского бафера доступны песни и танцы.", window: "buffer" },
-        { label: "Банки: включить", note: "Пьёт HP, MP и CP из сумки, когда меньше 70%", text: ".apon" },
-        { label: "Банки: выключить", note: "Дальше лечись сам", text: ".apoff" },
-        "У новых героев автоподбор включён. Воин бьёт и оружием, маг с атакующим заклинанием бережёт дистанцию. При нехватке маны восстанови MP.",
+        "У новых героев автоподбор включён. Воин бьёт и оружием, маг с атакующим заклинанием бережёт дистанцию.",
         "Для охоты выйди из города. Respectful Hunting пропускает занятых мобов. Запуск и остановка доступны в меню и по Alt+Q."
     ]],
     ["Разговор", [
@@ -68,10 +68,10 @@ const TABS: [string, (string | Row_T)[]][] = [
         "Осторожно, есть обманщики. Второе окно обмена проверяй заново, считай нули и не отдавай вещь «на заточку». «Трейд сломан, кинь адену на землю» всегда обман."
     ]],
     ["Город", [
-        { label: "GM Shop", note: "Твой ранг, оружие, броня, соски и стрелы. Find shop отметит торговца на радаре.", window: "shop" },
+        { label: "GM Shop", note: "Расходники и снаряжение по рангу. «Найти магазин» отметит торговца на радаре.", window: "shop" },
         { label: "Бафы", note: "Бесплатно на час. Basic работает вне боя, Town добавляет песни и танцы у бафера.", window: "buffer" },
         "Для мага выбери Mage. Fighter усиливает удары, Archer повышает точность, Tank даёт защиту. Новые эффекты могут заменить похожие.",
-        { label: "Рейд-босс", note: "Пойти на босса с группой ботов. Нажимай в городе, команда .raid", text: ".raid" },
+        { label: "Группа РБ", note: "Выбери босса, собери группу в городе и отправляйся в рейд. Команда .raid", text: ".raid" },
         { label: "Лавки рядом", note: "Поиск по вывескам всех торговцев вокруг, Alt+S", window: "stores" },
         { label: "Атлас монстров", note: "Кто где живёт и что роняет, Alt+L", window: "atlas" },
         { label: "Карта", note: "Мир, города и группа, Alt+M", window: "map" },
@@ -115,8 +115,11 @@ export class NCBotsWnd { // Our own window: living bots can be called and led, a
     protected tab = 0;
     protected hunt: HTMLElement = null;
     protected huntAction: HTMLElement = null;
+    private potionStock: HTMLElement;
+    private potionHint: HTMLElement;
+    private readonly potionButtons = new Map<PotionMode, HTMLButtonElement>();
 
-    public constructor(protected readonly layer: NDomLayer) {
+    public constructor(protected readonly layer: NDomLayer, private readonly potions: HuntPotions) {
         this.element = layer.createWindow(0, 0, WIDTH, HEIGHT);
         this.element.hidden = true;
         NCFrameCtrl.createDOM(layer, this.element, WIDTH, "Боты, охота и город", false, () => this.setVisible(false));
@@ -179,6 +182,39 @@ export class NCBotsWnd { // Our own window: living bots can be called and led, a
         if (this.hunt.textContent !== text) this.hunt.textContent = text;
     }
 
+    private showPotions() {
+        const panel = createElement(this.list, "bots-potions");
+        const heading = createElement(panel, "bots-potions-title", "Автозелья · ниже 70%");
+        this.potionStock = createElement(heading, "bots-potions-stock");
+        const controls = createElement(panel, "atlas-filters");
+        controls.setAttribute("role", "group");
+        controls.setAttribute("aria-label", "Автозелья");
+        for (const [mode, label] of [["off", "Выкл."], ["mana", "Только MP"], ["all", "HP, MP и CP"]] as const) {
+            const button = this.createButton(controls, label, () => this.potions.choose(mode));
+            this.potionButtons.set(mode, button as HTMLButtonElement);
+        }
+        this.potionHint = createElement(panel, "bots-note");
+        this.potionHint.setAttribute("role", "status");
+        this.updatePotions();
+    }
+
+    public updatePotions() {
+        if (!this.potionStock || !this.isVisible()) return;
+        const { count, mode, pending, warning } = this.potions;
+        this.potionStock.textContent = count ? `Зелья MP × ${count}` : "Нет зелий MP";
+        this.potionStock.classList.toggle("empty", !count);
+        for (const [key, button] of this.potionButtons) {
+            const selected = key === mode && !pending;
+            button.classList.toggle("active", selected);
+            button.setAttribute("aria-pressed", String(selected));
+            button.disabled = !!pending && !(key === "off" && pending === "mana");
+        }
+        this.potionHint.textContent = warning || (pending ? "Ждём ответа сервера…"
+            : mode === "all" ? "Все три вида зелий расходуются даже вне охоты."
+            : mode === "mana" ? count ? "Зелья MP расходуются только на автоохоте." : "Купи Mana Potion в GM Shop."
+            : "Только MP — на охоте. Все три вида — и вне охоты.");
+    }
+
     protected createButton(parent: HTMLElement, label: string, onClick: () => void) {
         const button = createElement(parent, "atlas-button", label, "button");
 
@@ -195,12 +231,20 @@ export class NCBotsWnd { // Our own window: living bots can be called and led, a
 
         this.tabs.forEach((button, index) => button.classList.toggle("active", index === this.tab));
         this.hunt = null;
+        this.potionStock = this.potionHint = null;
+        this.potionButtons.clear();
         list.replaceChildren();
+        if (this.tab === 0 || TABS[this.tab][0] === "Город") {
+            const ru = useRussian();
+            this.showRow({ window: "adventure", label: ru ? "Приключения" : "Adventures",
+                note: ru ? "Защита города, заказы, напарники и дневник" : "Town defense, orders, companions and log" });
+        }
         if (TABS[this.tab][0] === "Автоохота") {
             const line = createElement(list, "bots-row");
             this.huntAction = this.createButton(line, "", () => this.onHuntToggle());
             this.hunt = createElement(line, "bots-hunt");
             this.updateHunt();
+            this.showPotions();
         }
         if (this.tab === 0) this.showCall();
         else for (const row of TABS[this.tab][1]) this.showRow(row);
@@ -222,7 +266,7 @@ export class NCBotsWnd { // Our own window: living bots can be called and led, a
         const line = createElement(this.list, "bots-row");
 
         this.createButton(line, row.label, () => {
-            if (row.window || row.text?.startsWith(".play")) this.setVisible(false);
+            if (row.window || row.text === ".raid" || row.text?.startsWith(".play")) this.setVisible(false);
             if (row.window) this.onWindow(row.window);
             else this.onSay(row.text.replace("{level}", String(this.getLevel())), row.type ?? ALL);
         });

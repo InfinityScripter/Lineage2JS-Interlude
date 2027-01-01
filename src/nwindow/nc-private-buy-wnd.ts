@@ -98,6 +98,7 @@ export class NCPrivateBuyWnd extends NCPrivateShopWnd {
         return { ...item, ownedCount: item.count, type1: item.type2, customType2: info.weight, enchantLevel: info.templateClass === "weapon" ? info.soulshots : item.enchantLevel, type2: info.templateClass === "armor" ? info.mpBonus : item.type2, maxCount: isListed ? item.maxCount : -1 };
     }
     protected getLabelIds() { return this.isOwn ? [SysString_T.Inventory, SysString_T.WishList, SysString_T.BuyListPrice] : [SysString_T.ForSale, SysString_T.ItemsOnSale, SysString_T.SellListPrice]; }
+    protected showsEnchant() { return !this.isOwn; } // makeManageItem keeps other data in the enchant field
     protected getTooltipContext(side: number) {
         const purchase = ItemTooltipContext_T.UnitPrice | ItemTooltipContext_T.PurchaseLimit;
 

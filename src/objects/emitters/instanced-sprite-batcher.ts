@@ -4,6 +4,7 @@ import { AddEquation, Camera, CustomBlending, Group, InstancedBufferAttribute, I
 import type { RenderItem } from "three/src/renderers/webgl/WebGLRenderLists.js";
 import { copyShaderMaterial } from "../../materials/global-uniforms";
 import { EParticleFlags_T } from "./base-emitter";
+import { markParticleUpload } from "./particle-upload";
 
 const rotationUnit = Math.PI * 2 / 65536;
 
@@ -83,9 +84,7 @@ class SpriteParticleBatchMesh extends Mesh<InstancedBufferGeometry, ShaderMateri
             const attribute = geometry.getAttribute(name) as InstancedBufferAttribute;
             if (!attribute) continue;
 
-            attribute.clearUpdateRanges();
-            attribute.addUpdateRange(0, count * size);
-            attribute.needsUpdate = true;
+            markParticleUpload(attribute, count * size);
         }
         this.needsUpload = false;
         return true;
@@ -395,9 +394,7 @@ class MergedSpriteBatch extends Mesh<InstancedBufferGeometry, MeshBasicMaterial>
                 }
                 offset += length;
             }
-            attr.clearUpdateRanges();
-            attr.addUpdateRange(0, offset);
-            attr.needsUpdate = true;
+            markParticleUpload(attr, offset);
         }
         geometry.instanceCount = count;
     }

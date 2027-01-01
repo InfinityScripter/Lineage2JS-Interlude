@@ -5,7 +5,7 @@ import type { MainToWorkerMessage_T, WorkerToMainMessage_T } from "./decode-prot
 import { selectAssetFiles, setServedAssets, hasStreamedPack, isETC2, setETC2Textures } from "../asset-source";
 import { withAssetSources, releaseAssetSources, setPartReadHandler } from "../unreal/asset-handle";
 import { setLoadingStepHandler, type LoadingPackage_T, type LoadingStep_T } from "../../loading-profile";
-import { serializeLibraryBuffer, transcodeLibraryTextures } from "./library-serializer";
+import { serializeLibraryBuffer, serializeLibraryMessage, transcodeLibraryTextures } from "./library-serializer";
 import { getTranscodedLength, transcodeDDSToETC2 } from "../dds/etc-transcode";
 import type { DecodeLibrary } from "@l2js/engine";
 
@@ -25,11 +25,24 @@ const SECTOR_TEXTURE_SIZE = 256, OBJECT_TEXTURE_SIZE = 512; // the largest side 
 
 function post(message: WorkerToMainMessage_T, transfer?: Transferable[]) {
     if (currentProgress && "requestId" in message && message.requestId === currentProgress.requestId && message.type !== "sectorCache") updateProgress(currentProgress);
-    if (isETC2 && message.type === "decoded") {
+    if (isETC2 && message.type === "decoded" && !message.chunks) {
         if (message.buffer) transcodeLibraryTextures(message.buffer, SECTOR_TEXTURE_SIZE);
         else transcodeMaterials(message.library);
     }
     ctx.postMessage(message, transfer ?? []);
+}
+
+async function postLibrary(msg: { requestId: number, releasePackages?: boolean }, result: Promise<ArrayBuffer | DecodeLibrary>) {
+    let data: ArrayBuffer | DecodeLibrary;
+    try {
+        data = await result;
+    } finally {
+        // A busy crowd may never reach the idle sweep. Drop sources once the result owns its data.
+        if (msg.releasePackages) engine.releaseDecodePackages(0);
+    }
+
+    if (data instanceof ArrayBuffer) post({ type: "decoded", requestId: msg.requestId, buffer: data }, [data]);
+    else post({ type: "decoded", requestId: msg.requestId, library: data });
 }
 
 function transcodeMaterials(library: DecodeLibrary): void { // the engine keeps the original pixels
@@ -119,12 +132,18 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
         }
         case "decode": {
             try {
-                const library = await engine.decodeSectorTransfer(msg.sectorName, msg.settings, fromCache => post({ type: "sectorCache", requestId: msg.requestId, sectorName: msg.sectorName, fromCache }), msg.skipPrepared);
+                const owned = msg.transferChunks ? new WeakSet<ArrayBuffer>() : null;
+                const library = await engine.decodeSectorTransfer(msg.sectorName, msg.settings, fromCache => post({ type: "sectorCache", requestId: msg.requestId, sectorName: msg.sectorName, fromCache }), msg.skipPrepared, owned);
 
                 if (msg.flushAssets) await engine.flushStoredAssets();
 
-                const buffer = await serializeLibraryBuffer(library);
-                post({ type: "decoded", requestId: msg.requestId, buffer }, [buffer]);
+                if (msg.transferChunks) {
+                    const { buffer, chunks } = await serializeLibraryMessage(library, isETC2 ? SECTOR_TEXTURE_SIZE : undefined, owned);
+                    post({ type: "decoded", requestId: msg.requestId, buffer, chunks }, [buffer, ...chunks]);
+                } else {
+                    const buffer = await serializeLibraryBuffer(library);
+                    post({ type: "decoded", requestId: msg.requestId, buffer }, [buffer]);
+                }
             } catch (e) {
                 console.error(`[decode-worker] failed to decode sector '${msg.sectorName}':`, e);
                 post({ type: "decodeError", requestId: msg.requestId, message: (e as Error)?.message ?? String(e), stack: (e as Error)?.stack });
@@ -219,9 +238,7 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
         }
         case "decodeCharacter": {
             try {
-                const buffer = await engine.decodeCharacterBinary(msg.settings, msg.charIndex, msg.faceVariant, msg.hairVariant, msg.hairColour, msg.armor, msg.includeAnimations, msg.equipment, msg.includeSoundsAndEffects);
-
-                post({ type: "decoded", requestId: msg.requestId, buffer }, [buffer]);
+                await postLibrary(msg, engine.decodeCharacterBinary(msg));
             } catch (e) {
                 console.error("[decode-worker] failed to decode character:", e);
                 post({ type: "decodeError", requestId: msg.requestId, message: (e as Error)?.message ?? String(e), stack: (e as Error)?.stack });
@@ -230,8 +247,7 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
         }
         case "decodeCharacterSoundsAndEffects": {
             try {
-                const buffer = await engine.decodeCharacterSoundsAndEffectsBinary(msg.settings, msg.charIndex, msg.armor, msg.equipment);
-                post({ type: "decoded", requestId: msg.requestId, buffer }, [buffer]);
+                await postLibrary(msg, engine.decodeCharacterSoundsAndEffectsBinary(msg.settings, msg.charIndex, msg.armor, msg.equipment));
             } catch (e) {
                 post({ type: "decodeError", requestId: msg.requestId, message: (e as Error).message, stack: (e as Error).stack });
             }
@@ -239,9 +255,7 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
         }
         case "decodeCharacterEquipment": {
             try {
-                const buffer = await engine.decodeCharacterEquipmentBinary(msg.settings, msg.charIndex, msg.hairVariant, msg.equipment);
-
-                post({ type: "decoded", requestId: msg.requestId, buffer }, [buffer]);
+                await postLibrary(msg, engine.decodeCharacterEquipmentBinary(msg.settings, msg.charIndex, msg.hairVariant, msg.equipment));
             } catch (e) {
                 console.error("[decode-worker] failed to decode character equipment:", e);
                 post({ type: "decodeError", requestId: msg.requestId, message: (e as Error)?.message ?? String(e), stack: (e as Error)?.stack });
@@ -318,9 +332,7 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
         }
         case "decodeSkeletalMesh": {
             try {
-                const library = await engine.decodeSkeletalMeshTransfer(msg.settings, msg.packageName, msg.meshName, msg.scriptClassPath, msg.texturePaths, msg.npcId, msg.includeAnimations, msg.equipment);
-
-                post({ type: "decoded", requestId: msg.requestId, library });
+                await postLibrary(msg, engine.decodeSkeletalMeshTransfer(msg.settings, msg.packageName, msg.meshName, msg.scriptClassPath, msg.texturePaths, msg.npcId, msg.includeAnimations, msg.equipment));
             } catch (e) {
                 console.error(`[decode-worker] failed to decode skeletal mesh '${msg.packageName}.${msg.meshName}':`, e);
                 post({ type: "decodeError", requestId: msg.requestId, message: (e as Error)?.message ?? String(e), stack: (e as Error)?.stack });
@@ -340,11 +352,7 @@ async function handleMessage(msg: MainToWorkerMessage_T) {
         }
         case "decodeEffectTemplates": {
             try {
-                const buffer = await engine.decodeEffectTemplatesBinary(msg.settings, msg.classPaths, msg.soundPaths, msg.scriptClassPaths, msg.requiredSounds, msg.staticMeshPaths);
-
-                // World entry starts the map immediately. The idle sweep would run too late.
-                if (msg.releasePackages) engine.releaseDecodePackages(0);
-                post({ type: "decoded", requestId: msg.requestId, buffer }, [buffer]);
+                await postLibrary(msg, engine.decodeEffectTemplatesBinary(msg.settings, msg.classPaths, msg.soundPaths, msg.scriptClassPaths, msg.requiredSounds, msg.staticMeshPaths));
             } catch (e) {
                 console.error("[decode-worker] failed to decode effect templates:", e);
                 post({ type: "decodeError", requestId: msg.requestId, message: (e as Error)?.message ?? String(e), stack: (e as Error)?.stack });

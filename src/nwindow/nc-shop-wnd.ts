@@ -9,6 +9,8 @@ import SysString_T from "./sys-string";
 import NCItemSearch from "./nc-item-search";
 import NWindowStyle from "./nwindow-style";
 import { isTouchMode } from "../touch/touch-mode";
+import { useRussian } from "../preferences";
+import { createEnchantLabel, isEnchanted } from "./enchant-label";
 
 const TEX_BACK = "L2UI_CH3.StoreWnd.Store1_back";
 const TEX_SELECTED = "L2UI.NWindow.item_click";
@@ -52,6 +54,7 @@ export class NCShopWnd {
     protected drag: ShopDrag_T = null;
     protected generation = 0;
     protected readonly search: NCItemSearch;
+    private readonly ru = useRussian();
     private readonly receipt: HTMLElement;
     private readonly selection = document.createElement("div");
     private readonly move = document.createElement("button");
@@ -109,10 +112,10 @@ export class NCShopWnd {
                 this.pressed[side] = index;
                 if (this.receipt && !this.isSell) this.showSelection(side);
                 this.heldSide = side;
-                if (event.detail > 0 && event.detail % 2 === 0) {
+                if (event.detail > 0 && event.detail % 2 === 0 && item && item === this.selected[side]) {
                     this.doubleClicked[side] = true;
                     this.endDrag();
-                    if (item && this.onMove) this.onMove(side, item, true, false);
+                    if (this.onMove) this.onMove(side, item, true, false);
                     return;
                 }
                 this.hoveredIndices[side] = index;
@@ -147,7 +150,7 @@ export class NCShopWnd {
             actions.className = "shop-actions";
             actions.addEventListener("mousedown", event => event.preventDefault());
             this.move.type = this.back.type = "button";
-            this.back.textContent = "К подбору";
+            this.back.textContent = this.ru ? "К подбору" : "Back";
             actions.append(this.back, this.move);
             this.basket.className = "shop-basket";
             this.balance.setAttribute("aria-live", "polite");
@@ -182,11 +185,17 @@ export class NCShopWnd {
         this.search = new NCItemSearch(layer, this.element, [this.lists[0]], () => {
             this.endDrag();
             this.pressed.fill(-1);
+            this.selected.forEach((item, side) => {
+                if (!item) return;
+                this.selected[side] = null;
+                this.paintSelection(side);
+            });
             if (this.receipt && !this.isSell) this.showSelection(0);
             this.hoveredIndices.fill(-1);
             this.heldSide = this.hoveredSide = this.hoveredIndex = -1;
             if (this.onHideTooltip) this.onHideTooltip();
         });
+        layer.place(this.search.button, 124, 20, 67, 28);
     }
 
     public placeOnScreen(_width: number, height: number) { this.layer.place(this.element, 0, Math.trunc(height * 0.5 - 252)); }
@@ -225,10 +234,10 @@ export class NCShopWnd {
             this.receipt.hidden = isSell;
             for (const list of this.lists) list.classList.toggle("touch-shop-grid", !isSell);
             this.element.style.width = isSell ? "256px" : "500px";
-            this.okButton.setLabel(isSell ? this.layer.getManager().getSysString(SysString_T.OK) : "Купить");
+            this.okButton.setLabel(isSell ? this.layer.getManager().getSysString(SysString_T.OK) : this.ru ? "Купить" : "Buy");
             this.layer.place(this.okButton, isSell ? 51 : 281, isSell ? 372 : 358);
             this.layer.place(this.cancelButton, isSell ? 131 : 399, isSell ? 372 : 358);
-            this.cancelButton.setLabel(isSell ? this.layer.getManager().getSysString(SysString_T.Cancel) : "Отмена");
+            this.cancelButton.setLabel(isSell ? this.layer.getManager().getSysString(SysString_T.Cancel) : this.ru ? "Отмена" : "Cancel");
             this.okButton.setEnabled(true);
         }
         this.items = [items.slice(0, this.capacity).map(item => ({ ...item })), selectedItems.slice(0, this.capacity).map(item => ({ ...item }))];
@@ -282,6 +291,7 @@ export class NCShopWnd {
         if (item && this.onMove) this.onMove(side, item, false, false);
     }
     protected getLabelIds() { return this.isPreview ? [SysString_T.TryOnList, SysString_T.SelectionList, SysString_T.Cost] : [this.isSell ? SysString_T.Inventory : SysString_T.ItemsOnSale, this.isSell ? SysString_T.ItemsOnSale : SysString_T.ItemsToBuy, this.isSell ? SysString_T.SellListPrice : SysString_T.BuyListPrice]; }
+    protected showsEnchant() { return true; }
     protected getTooltipContext(side: number): ItemTooltipContext_T { return this.isStore ? ItemTooltipContext_T.None : this.isSell ? ItemTooltipContext_T.UnitPrice : side ? ItemTooltipContext_T.Price : ItemTooltipContext_T.HideEnchant | ItemTooltipContext_T.HideCount | ItemTooltipContext_T.Price; }
     protected getIcon(item: ShopItem_T) {
         const icon = this.layer.getManager().strings.itemIcons[item.itemId];
@@ -357,7 +367,8 @@ export class NCShopWnd {
                 frame.dataset.selected = "";
                 frame.hidden = item !== this.selected[side];
                 this.layer.tile(button, 1, 1, 32, 32, 0, 0, 32, 32, this.getIcon(item));
-                if (!this.isSell && !this.isPreview && !this.isStore && side === 0 && item.count > 0) this.layer.text(button, String(item.count), NWindowStyle.RED_COLOR, FontType_T.SMALL, 1, 1);
+                if (this.showsEnchant() && isEnchanted(item)) createEnchantLabel(this.layer, button, item.enchantLevel);
+                else if (!this.isSell && !this.isPreview && !this.isStore && side === 0 && item.count > 0) this.layer.text(button, String(item.count), NWindowStyle.RED_COLOR, FontType_T.SMALL, 1, 1);
                 button.addEventListener("mouseenter", event => this.hoverItem(side, index, event.buttons));
                 button.addEventListener("mouseleave", () => {
                     if (this.hoveredSide !== side) return;
@@ -385,9 +396,11 @@ export class NCShopWnd {
 
         this.showSelection(0);
         const names = this.layer.getManager().strings.itemNames;
-        this.basket.textContent = this.items[1].map(item => item.count + " × " + names[item.itemId]).join("\n") || "Корзина пуста";
+        this.basket.textContent = this.items[1].map(item => item.count + " × " + names[item.itemId]).join("\n") || (this.ru ? "Корзина пуста" : "Cart is empty");
         const missing = total - BigInt(this.money.dataset.value);
-        this.balance.textContent = "Итого   " + total.toLocaleString("ru") + " аден" + (missing > 0n ? "\nНе хватает " + missing.toLocaleString("ru") : "");
+        this.balance.textContent = this.ru
+            ? "Итого   " + total.toLocaleString("ru") + " аден" + (missing > 0n ? "\nНе хватает " + missing.toLocaleString("ru") : "")
+            : "Total   " + total.toLocaleString("en") + " Adena" + (missing > 0n ? "\nShort by " + missing.toLocaleString("en") : "");
         this.balance.classList.toggle("shortfall", missing > 0n);
         this.okButton.setEnabled(this.items[1].length > 0 && missing <= 0n && total >= 0n);
     }
@@ -411,9 +424,10 @@ export class NCShopWnd {
         if (!arrow && !physical && !magic) return null;
         const supported = arrow ? this.weapon?.weaponType === ItemWeaponType_T.Bow :
             (physical ? this.weapon?.soulshots : this.weapon?.spiritshots) > 0;
-        return { grade: info.crystalType, arrow, fits: supported && this.weapon.crystalType === info.crystalType,
-            label: arrow ? "Лук" : physical ? "Удар" : blessed ? "Магия+" : "Магия",
-            name: arrow ? "Стрелы" : physical ? "Soulshot" : blessed ? "Blessed" : "Spiritshot" };
+        const label = this.ru ? (arrow ? "Лук" : physical ? "Удар" : blessed ? "Магия+" : "Магия")
+            : (arrow ? "Bow" : physical ? "Attack" : blessed ? "Magic+" : "Magic");
+        return { grade: info.crystalType, arrow, fits: supported && this.weapon.crystalType === info.crystalType, label,
+            name: arrow ? (this.ru ? "Стрелы" : "Arrows") : physical ? "Soulshot" : blessed ? "Blessed" : "Spiritshot" };
     }
 
     private markSupplies() {
@@ -441,33 +455,35 @@ export class NCShopWnd {
         const item = this.getPressedItem(side);
         const grade = (rank: CrystalGrade_T) => rank === CrystalGrade_T.None ? "NG" : CrystalGrade_T[rank];
         const current = this.weapon && grade(this.weapon.crystalType);
-        const matches = this.items[0].filter(entry => this.supply(entry.itemId)?.fits);
+        const ru = this.ru, perItem = ru ? " аден за шт." : " Adena each";
+        const matches = this.search.isOpen() ? [] : this.items[0].filter(entry => this.supply(entry.itemId)?.fits);
         const quickPick = matches.length > 0 && matches.length <= 4;
-        let text = "Нажми на товар сверху или на покупку внизу";
+        let text = ru ? "Нажми на товар сверху или на покупку внизу" : "Tap an item above or a cart item below";
 
         if (item) {
-            text = this.layer.getManager().strings.itemNames[item.itemId] + "\n" + item.price.toLocaleString("ru") + " аден за шт.";
+            text = this.layer.getManager().strings.itemNames[item.itemId] + "\n" + item.price.toLocaleString(ru ? "ru" : "en") + perItem;
             const ammo = this.supply(item.itemId);
             if (ammo) {
                 if (ammo.fits) text += "\n✓ " + ammo.label + " " + current;
-                else if (ammo.arrow) text += "\nНужен лук " + grade(ammo.grade);
-                else if (!current) text += "\nСверь ранг оружия";
-                else if (ammo.grade !== this.weapon.crystalType) text += "\nДля оружия нужен " + current;
-                else text += "\nОружие не подходит";
+                else if (ammo.arrow) text += ru ? "\nНужен лук " + grade(ammo.grade) : "\nRequires a " + grade(ammo.grade) + " bow";
+                else if (!current) text += ru ? "\nСверь ранг оружия" : "\nCheck weapon grade";
+                else if (ammo.grade !== this.weapon.crystalType) text += ru ? "\nДля оружия нужен " + current : "\nWeapon needs " + current + " shots";
+                else text += ru ? "\nОружие не подходит" : "\nIncompatible weapon";
             }
-        } else if (this.items[0].some(entry => this.supply(entry.itemId))) {
-            text = (current ? "Оружие " + current + " · ✓ подходит" : "Сверь ранг оружия") + "\nУдары — Soulshot\nМагия — Spiritshot";
+        } else if (!this.search.isOpen() && this.items[0].some(entry => this.supply(entry.itemId))) {
+            text = ru ? (current ? "Оружие " + current + " · ✓ подходит" : "Сверь ранг оружия") + "\nУдары — Soulshot\nМагия — Spiritshot"
+                : (current ? "Weapon " + current + " · ✓ compatible" : "Check weapon grade") + "\nAttacks · Soulshot\nSpells · Spiritshot";
         }
         this.selection.className = !item && quickPick ? "shop-choices" : "";
         this.selection.textContent = !item && quickPick ? "" : text;
         if (!item && quickPick) {
             const title = document.createElement("span");
-            title.textContent = "Оружие " + current + " · аден за шт.";
+            title.textContent = (ru ? "Оружие " : "Weapon ") + current + " ·" + perItem;
             this.selection.append(title);
             for (const match of matches) {
                 const button = document.createElement("button"), ammo = this.supply(match.itemId);
                 button.type = "button";
-                button.textContent = ammo.label + " · " + match.price.toLocaleString("ru") + "\n" + ammo.name;
+                button.textContent = ammo.label + " · " + match.price.toLocaleString(ru ? "ru" : "en") + "\n" + ammo.name;
                 button.addEventListener("mousedown", event => event.preventDefault());
                 button.onclick = () => this.selectSupply(match);
                 this.selection.append(button);
@@ -476,7 +492,7 @@ export class NCShopWnd {
         this.back.hidden = !item || !quickPick || side !== 0;
         this.back.onclick = () => this.selectSupply(null);
         this.move.disabled = !item;
-        this.move.textContent = side ? "Убрать из корзины" : "Добавить";
+        this.move.textContent = side ? (ru ? "Убрать из корзины" : "Remove from cart") : (ru ? "Добавить" : "Add to cart");
         this.move.onclick = () => this.moveSelected(side);
     }
     protected drawAmount(element: HTMLDivElement, value: string, y: number) {

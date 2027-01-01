@@ -66,7 +66,8 @@
         &::before {
             content: "";
             position: absolute;
-            inset: -52px;
+            inset: calc(-1 * var(--touch-stick-edge));
+            pointer-events: auto;
             border-radius: 50%;
             border: 1px solid #8d7f5c;
             background: radial-gradient(closest-side, #0000 55%, #0a0c1080 100%);
@@ -98,7 +99,7 @@
         svg { fill: none; stroke-width: 1.8; }
     }
 
-    > .touch-stick.is-active .touch-lock, > .touch-stick.is-running .touch-lock { display: block; }
+    > .touch-stick.is-active .touch-lock:not([hidden]), > .touch-stick.is-running .touch-lock { display: block; }
     > .touch-stick.is-running { opacity: var(--touch-opacity); }
     > .touch-stick.is-running .touch-lock { stroke: #ffe9a8; filter: drop-shadow(0 0 4px #ffcf5a); }
 
@@ -154,6 +155,10 @@
 .touch-mode .ndom-dialog {
     scale: 1.35;
     transform-origin: 50% 100%;
+}
+
+@media (min-width: 700px) and (min-height: 430px) {
+    .touch-mode .touch-options, .touch-mode .touch-editor { scale: 1.3; }
 }
 
 .ndom-shortcuts-touch {

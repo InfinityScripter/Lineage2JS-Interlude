@@ -202,6 +202,7 @@ export class NCLobbyWnd { // NCLobbyWnd OnCreate 0x1009cff0, OnPaint 0x1009c7e0:
         this.element.style.pointerEvents = "none";
 
         this.labels = layer.createWindow(0, 0, 0, 0, this.element);
+        this.labels.classList.add("ndom-lobby-labels");
         this.pawnSelect = new NCPawnSelectWnd(layer, this.element);
         this.startWnd = new NCLobbyStartWnd(layer, this.element, () => this.gameStart());
         this.functionWnd = new NCLobbyFunctionWnd(layer, this.element, () => this.newCharacter(), () => this.delCharacter(), () => { if (this.onRelogin) this.onRelogin(); });
@@ -216,7 +217,13 @@ export class NCLobbyWnd { // NCLobbyWnd OnCreate 0x1009cff0, OnPaint 0x1009c7e0:
         const width = screenWidth, height = screenHeight - BOTTOM_STRIP;
 
         this.layer.place(this.element, 0, 0, width, height);
-        this.layer.place(this.startWnd.element, hasTouchLayout() ? width - 34 - 140 - this.layer.toUI(160) : Math.trunc(width / 2 - 140 / 2), height - 49 - 10);
+        let start = Math.trunc(width / 2 - 140 / 2);
+        if (hasTouchLayout()) {
+            // Both menus scale from their right edge. Leave the centre clear on a phone.
+            start = width - 34 - 140 - this.layer.toUI(160);
+            if (start + 140 - this.layer.toUI(175) < width * .58) start = 24 + this.layer.toUI(175) - 140;
+        }
+        this.layer.place(this.startWnd.element, start, height - 49 - 10);
         this.layer.place(this.functionWnd.element, width - 120 - 34, height - 138 - 10);
     }
 

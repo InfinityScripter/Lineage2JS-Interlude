@@ -3,7 +3,8 @@ import NCFrameCtrl from "./nc-frame-ctrl";
 import NDomLayer, { NDOM_SCROLL_TEXTURES, type NDomScrollPane_T } from "./ndom";
 import { FontType_T } from "./nwindow-canvas";
 import type { RecipeInfo_T } from "../assets/decode-worker/decode-protocol";
-import { ItemType2_T, type InventoryItem_T } from "../network/game-packets";
+import type { InventoryItem_T } from "../network/game-packets";
+import { materialCounts } from "./craft-hunt";
 import { SKIN_SLOTS } from "./skin-textures";
 import SysString_T from "./sys-string";
 import NWindowStyle from "./nwindow-style";
@@ -35,6 +36,7 @@ export class NCRecipeTreeWnd {
         NCFrameCtrl.createDOM(layer, this.element, 256, layer.getManager().getSysString(SysString_T.RecipeInformation), false, () => this.setVisible(false));
         this.header = layer.createWindow(0, 20, 256, 88, this.element);
         this.list = layer.scrollPane(this.element, 7, 108, 242, 254, 15, true);
+        this.list.dataset.step = "45"; // one wheel notch
         const viewport = layer.createWindow(0, 0, 226, 246, this.list);
 
         viewport.style.overflow = "hidden";
@@ -61,12 +63,13 @@ export class NCRecipeTreeWnd {
 
     public async show(recipe: RecipeInfo_T, inventory: InventoryItem_T[]) {
         const strings = this.layer.getManager().strings, generation = ++this.generation;
+        const counts = materialCounts(inventory);
         const makeNode = (itemId: number, successRate: number, required: number): RecipeNode_T => {
             if (!strings.itemInfos[itemId]) return null;
 
             const match = strings.recipes.find(entry => entry.productId === itemId && entry.successRate === successRate);
 
-            return { itemId, required, available: inventory.reduce((count, item) => count + (item.itemId === itemId && !item.isEquipped && item.type2 !== ItemType2_T.TYPE2_QUEST ? item.count : 0), 0), isExpanded: false, children: match ? match.materials.map(([id, count]) => makeNode(id, 100, count)).filter(node => !!node) : [] };
+            return { itemId, required, available: counts.get(itemId) ?? 0, isExpanded: false, children: match ? match.materials.map(([id, count]) => makeNode(id, 100, count)).filter(node => !!node) : [] };
         };
         this.root = makeNode(recipe.productId, recipe.successRate, 0);
         this.header.replaceChildren();

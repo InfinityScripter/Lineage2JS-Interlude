@@ -30,6 +30,7 @@ export type DecodeMessage_T = {
     settings: LoadSettings_T;
     skipPrepared?: boolean;
     flushAssets?: boolean;
+    transferChunks?: boolean;
 };
 
 export type PrecacheMessage_T = { type: "precache"; requestId: number; sectorName: string; settings: LoadSettings_T; };
@@ -72,9 +73,9 @@ export type GuideRaid_T = GuidePlace_T & { npcId: number; level: number; };
 export type WorldGuide_T = { zones: GuideZone_T[]; raids: GuideRaid_T[]; questTerritories: Record<number, number>; };
 export type PlayerSkillInfo_T = { id: number; level: number; name: string; animationCategory: string; hitTime: number; castRange: number; previewTarget?: "self"; };
 
-export type DecodeCharacterSoundsAndEffectsMessage_T = { type: "decodeCharacterSoundsAndEffects"; requestId: number; settings: LoadSettings_T; charIndex: number; armor: ICharacterArmorSelection; equipment: ICharacterEquipment | null; };
+export type DecodeCharacterSoundsAndEffectsMessage_T = { type: "decodeCharacterSoundsAndEffects"; requestId: number; settings: LoadSettings_T; charIndex: number; armor: ICharacterArmorSelection; equipment: ICharacterEquipment | null; releasePackages?: boolean; };
 
-export type DecodeCharacterEquipmentMessage_T = { type: "decodeCharacterEquipment"; requestId: number; settings: LoadSettings_T; charIndex: number; hairVariant: number; equipment: ICharacterEquipment; };
+export type DecodeCharacterEquipmentMessage_T = { type: "decodeCharacterEquipment"; requestId: number; settings: LoadSettings_T; charIndex: number; hairVariant: number; equipment: ICharacterEquipment; releasePackages?: boolean; };
 
 export type DecodeCharacterMessage_T = {
     type: "decodeCharacter";
@@ -88,6 +89,8 @@ export type DecodeCharacterMessage_T = {
     equipment: ICharacterEquipment | null;
     includeSoundsAndEffects: boolean;
     includeAnimations: boolean;
+    compactAnimations?: boolean;
+    releasePackages?: boolean;
 };
 
 export type DecodeSkeletalMeshMessage_T = {
@@ -101,6 +104,7 @@ export type DecodeSkeletalMeshMessage_T = {
     npcId: number | null;
     equipment: INpcEquipment | null;
     includeAnimations: boolean;
+    releasePackages?: boolean;
 };
 
 export type EffectTemplateOptions_T = {
@@ -189,7 +193,7 @@ export type MainToWorkerMessage_T =
 
 export type ReadyMessage_T = { type: "ready"; }
 export type InitErrorMessage_T = { type: "initError"; message: string; }
-export type DecodedMessage_T = { type: "decoded"; requestId: number; buffer?: ArrayBuffer; library?: import("@l2js/engine").DecodeLibrary; }
+export type DecodedMessage_T = { type: "decoded"; requestId: number; buffer?: ArrayBuffer; chunks?: ArrayBuffer[]; library?: import("@l2js/engine").DecodeLibrary; }
 export type SectorCacheMessage_T = { type: "sectorCache"; requestId: number; sectorName: string; fromCache: boolean; };
 export type PrecacheResult_T = { cached: boolean, bytes: number };
 export type PrecachedMessage_T = { type: "precached"; requestId: number; result: PrecacheResult_T; };

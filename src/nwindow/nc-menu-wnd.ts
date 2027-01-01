@@ -1,5 +1,6 @@
 import "../../style/menu.scss";
 import MENU_ICONS from "./menu-icons";
+import { useRussian } from "../preferences";
 import { isTouchMode } from "../touch/touch-mode";
 import type NDomLayer from "./ndom";
 import SysString_T from "./sys-string";
@@ -7,12 +8,12 @@ import SysString_T from "./sys-string";
 const TEX_OUTLINE = "L2UI_CH3.Etc.menu_outline";
 const arrBack = ["L2UI_CH3.SmallWnd.Smallwindow_back1", "L2UI_CH3.SmallWnd.Smallwindow_back2", "L2UI_CH3.SmallWnd.Smallwindow_back3"];
 const arrGrip = ["L2UI_CH3.FrameCtrl.smallbar1", "L2UI_CH3.FrameCtrl.smallbar2", "L2UI_CH3.FrameCtrl.smallbar3"];
-export type MenuButton_T = "hunt" | "huntSetup" | "bots" | "stores" | "shop" | "buffer" | "characterStatus" | "inventory" | "map" | "system";
-const arrButtons: { id: MenuButton_T, label: SysString_T | string, texture: string, icon?: string }[] = [
-    { id: "hunt", label: "Автоохота (Alt+Q)", texture: TEX_OUTLINE },
-    { id: "bots", label: "Боты, охота и город (Alt+E)", texture: TEX_OUTLINE },
-    { id: "stores", label: "Лавки рядом (Alt+S)", texture: TEX_OUTLINE, icon: "icon.etc_adena_i00" },
-    { id: "shop", label: "GM-шоп", texture: TEX_OUTLINE, icon: "icon.etc_treasure_box_i08" },
+export type MenuButton_T = "hunt" | "huntSetup" | "bots" | "stores" | "shop" | "buffer" | "raid" | "characterStatus" | "inventory" | "map" | "system";
+const arrButtons: { id: MenuButton_T, label: SysString_T | [string, string], texture: string, icon?: string }[] = [
+    { id: "hunt", label: ["Автоохота (Alt+Q)", "Auto hunt (Alt+Q)"], texture: TEX_OUTLINE },
+    { id: "bots", label: ["Боты, охота и город (Alt+E)", "Bots, hunting and town (Alt+E)"], texture: TEX_OUTLINE },
+    { id: "stores", label: ["Лавки рядом (Alt+S)", "Stores nearby (Alt+S)"], texture: TEX_OUTLINE, icon: "icon.etc_adena_i00" },
+    { id: "shop", label: ["GM-шоп", "GM Shop"], texture: TEX_OUTLINE, icon: "icon.etc_treasure_box_i08" },
     { id: "characterStatus", label: SysString_T.CharacterStatusAltI, texture: "L2UI_CH3.MenuIcon.MenuButton1" },
     { id: "inventory", label: SysString_T.InventoryAltV, texture: "L2UI_CH3.MenuIcon.MenuButton2" },
     { id: "map", label: SysString_T.MapAltM, texture: "L2UI_CH3.MenuIcon.MenuButton3" },
@@ -29,6 +30,8 @@ export class NCMenuWnd {
     protected readonly width = 25 + this.icons.length * STEP;
     protected readonly arrButtonElements: HTMLElement[] = [];
     protected readonly huntAction = document.createElement("button");
+    private readonly potionLabel = document.createElement("span");
+    private readonly ru = useRussian();
     protected isHunting = false;
 
     public constructor(layer: NDomLayer) {
@@ -86,12 +89,21 @@ export class NCMenuWnd {
 
         const shortcuts = document.createElement("div");
         shortcuts.className = "menu-actions";
-        const actions: [MenuButton_T, string][] = [["hunt", "Автоохота"], ["huntSetup", "Умения"], ["buffer", "Бафы"], ["shop", "GM Shop"]];
+        const ru = this.ru;
+        const actions: [MenuButton_T, string][] = [
+            ["hunt", ru ? "Автоохота" : "Auto hunt"], ["huntSetup", ru ? "Умения" : "Skills"],
+            ["buffer", ru ? "Бафы" : "Buffs"], ["shop", "GM Shop"], ["raid", ru ? "Группа РБ" : "Raid party"]
+        ];
 
         for (const [action, label] of actions) {
             const button = action === "hunt" ? this.huntAction : document.createElement("button");
 
             button.textContent = label;
+            if (action === "huntSetup") {
+                button.className = "menu-skills";
+                this.potionLabel.className = "menu-potions";
+                button.appendChild(this.potionLabel);
+            }
             button.addEventListener("mousedown", event => event.preventDefault());
             button.addEventListener("click", () => this.onSelect?.(action));
             shortcuts.appendChild(button);
@@ -102,9 +114,17 @@ export class NCMenuWnd {
 
     public placeOnScreen(width: number, height: number) { this.layer.place(this.element, width - this.width, height - 46); }
     public updateKeyBindings() { this.arrButtonElements.forEach((button, index) => button.setAttribute("aria-label", this.getLabel(index))); }
+    public setPotionCount(count: number | null) {
+        const ru = this.ru, label = ru ? "Умения и зелья" : "Skills and potions";
+        this.potionLabel.textContent = count === null ? ru ? "и зелья" : "& potions" : count > 999 ? "MP 999+" : `MP × ${count}`;
+        this.potionLabel.classList.toggle("enabled", count !== null);
+        this.potionLabel.classList.toggle("empty", count === 0);
+        this.potionLabel.parentElement.setAttribute("aria-label", count === null ? label : label + (ru ? ". Запас зелий MP — " : ". MP potions — ") + count);
+    }
+
     public setHunting(isHunting: boolean) {
         this.isHunting = isHunting;
-        this.huntAction.textContent = isHunting ? "Стоп охоты" : "Автоохота";
+        this.huntAction.textContent = this.ru ? isHunting ? "Стоп охоты" : "Автоохота" : isHunting ? "Stop hunt" : "Auto hunt";
         this.huntAction.setAttribute("aria-pressed", String(isHunting));
         this.element.querySelector(".menu-icon-hunt")?.classList.toggle("active", isHunting);
         this.updateKeyBindings();
@@ -112,9 +132,9 @@ export class NCMenuWnd {
     protected getLabel(index: number) {
         const { id, label } = this.icons[index], manager = this.layer.getManager();
 
-        if (id === "hunt" && this.isHunting) return manager.formatWindowKeyText("Остановить автоохоту (Alt+Q)");
+        if (id === "hunt" && this.isHunting) return manager.formatWindowKeyText(this.ru ? "Остановить автоохоту (Alt+Q)" : "Stop auto hunt (Alt+Q)");
 
-        return typeof label === "string" ? manager.formatWindowKeyText(label) : manager.getSysString(label);
+        return Array.isArray(label) ? manager.formatWindowKeyText(label[Number(!this.ru)]) : manager.getSysString(label);
     }
     public setVisible(visible: boolean) { this.element.hidden = !visible; }
 }

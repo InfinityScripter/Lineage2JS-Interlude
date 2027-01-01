@@ -54,15 +54,24 @@ function getOnceAnimation(clip: AnimationClip): AnimationClip {
 
     if (once) return once;
 
-    once = clip.clone();
-
-    // decoded looping clips close on frame 0; LoopOnce holds the preceding real frame instead
-    for (const track of once.tracks) {
-        const size = track.getValueSize();
-
-        if (track.values.length >= size * 2)
-            track.values.copyWithin(track.values.length - size, track.values.length - size * 2, track.values.length - size);
-    }
+    // LoopOnce holds the last real frame instead of returning to frame zero.
+    // Keep the original time grid and any tracks that already hold that pose.
+    const tracks = clip.tracks.map(track => {
+        const size = track.getValueSize(), last = track.values.length - size;
+        if (last < size) return track;
+        for (let i = last; i < track.values.length; i++) {
+            if (Object.is(track.values[i], track.values[i - size])) continue;
+            const values = track.values.slice();
+            values.copyWithin(last, last - size, last);
+            const Track = track.constructor as typeof KeyframeTrack;
+            const held = new Track(track.name, track.times, values, track.getInterpolation());
+            held.settings = track.settings;
+            return held;
+        }
+        return track;
+    });
+    once = new AnimationClip(clip.name, clip.duration, tracks, clip.blendMode);
+    once.userData = { ...clip.userData };
 
     (once as any).animationNotifies = (clip as any).animationNotifies;
     (once as any).skinNotify = (clip as any).skinNotify;
@@ -357,6 +366,10 @@ export class AnimationComponent extends ObjectComponent<BaseActor> {
     }
 
     public getMeshes(): readonly Mesh[] { return this.meshes; }
+    public holdPose(held: boolean): void {
+        held &&= !this.animPose.size; // an overlay poses the bones on every frame
+        for (const mesh of this.meshes as LitSkinnedMesh[]) mesh.skeleton?.holdPose(held);
+    }
     public getAction(): AnimationAction { return this.animationNotifyAction; }
     public getAnimationNames(): string[] { return Object.keys(this.actorAnimations); }
     public getAnimationClip(name: string): AnimationClip { return this.actorAnimations[this.findAnimationName(name)]; }

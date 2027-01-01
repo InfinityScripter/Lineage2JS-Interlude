@@ -1,3 +1,5 @@
+import { useRussian } from "../preferences";
+import { isAutoShot } from "../game/auto-shots";
 import { ItemConsumeType_T, ItemEtcType_T, ItemWeaponType_T, CrystalGrade_T } from "../assets/decode-worker/decode-protocol";
 import { TradePane_T } from "../nwindow/nc-trade-wnd";
 import type { NearStore_T } from "../nwindow/nc-stores-wnd";
@@ -417,6 +419,7 @@ export class NetworkItems {
     }
 
     protected updateInventory(showWindow: boolean = false, isFull: boolean = false) {
+        this.network.huntPotions.updateInventory();
         this.network.ui.setInventory([...this.inventory.values()], showWindow, isFull);
         this.network.plugins.onInventory();
 
@@ -831,7 +834,7 @@ export class NetworkItems {
         else {
             // Later drags depend on this one, so a failed registration must not delete its source.
             this.shortcutEdits.length = 0;
-            this.network.ui.addSystemMessage("Сервер не подтвердил изменения панели. Проверьте ячейки.", NWindowStyle.DEFAULT_COLOR);
+            this.network.ui.addSystemMessage(useRussian() ? "Сервер не подтвердил изменения панели. Проверьте ячейки." : "The server did not confirm the shortcut changes. Check the slots.", NWindowStyle.DEFAULT_COLOR);
         }
     }
 
@@ -936,8 +939,7 @@ export class NetworkItems {
 
         const id = item.itemId;
 
-        // NCConsole 0x1006e500: retail automatic-shot item ranges.
-        if (!(id >= 1463 && id <= 1467 || id === 1835 || id >= 2509 && id <= 2514 || id >= 3947 && id <= 3952 || id >= 5789 && id <= 5790 || id >= 6645 && id <= 6647)) return;
+        if (!isAutoShot(id)) return;
 
         this.network.session.game.requestAutoSoulShot(id, !this.autoSoulShots.has(id));
     }
@@ -1008,11 +1010,11 @@ export class NetworkItems {
         // A legacy server cannot swap safely. Losing the connection after the first
         // registration would permanently overwrite the other assignment.
         if (performance.now() < this.shortcutQueryUntil) {
-            this.network.ui.addSystemMessage("Обновляем панель. Повторите перенос через несколько секунд.", NWindowStyle.DEFAULT_COLOR);
+            this.network.ui.addSystemMessage(useRussian() ? "Обновляем панель. Повторите перенос через несколько секунд." : "Refreshing the shortcuts. Move the icon again in a few seconds.", NWindowStyle.DEFAULT_COLOR);
             return;
         }
         if (target || this.confirmedShortCuts.has(targetIndex)) {
-            this.network.ui.addSystemMessage("Сервер не поддерживает обмен. Перенесите значок в свободную ячейку.", NWindowStyle.DEFAULT_COLOR);
+            this.network.ui.addSystemMessage(useRussian() ? "Сервер не поддерживает обмен. Перенесите значок в свободную ячейку." : "The server cannot swap shortcuts. Move the icon to an empty slot.", NWindowStyle.DEFAULT_COLOR);
             return;
         }
         this.requestShortCutReg(source.type, targetIndex, source.id, source.characterType ?? 1);

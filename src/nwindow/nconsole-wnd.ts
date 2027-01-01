@@ -1,4 +1,4 @@
-import { preferences, useRussian } from "../preferences";
+import { preferences, readFogPreset, useRussian } from "../preferences";
 import NCBroadcastObserverWnd from "./nc-broadcast-observer-wnd";
 import NCBroadcastGMWnd from "./nc-broadcast-gm-wnd";
 import type { EventMatchState_T } from "../network/network-event-match";
@@ -45,6 +45,8 @@ import type NetworkManager from "../network/network-manager";
 import type AssetManager from "../assets/asset-manager";
 import type { GameServerInfo_T } from "../network/login-client";
 import { encodeCrestImage, PLEDGE_CREST_WIDTH, PLEDGE_CREST_HEIGHT, PLEDGE_LARGE_CREST_WIDTH, PLEDGE_LARGE_CREST_HEIGHT, ALLY_CREST_WIDTH, ALLY_CREST_HEIGHT } from "../network/crest-encoder";
+import { isEnchanted } from "./enchant-label";
+import { isAutoShot } from "../game/auto-shots";
 import NCTooltip from "./nc-tooltip";
 import { ItemConsumeType_T, ItemEtcType_T, SystemMessageGroup_T, type GameStrings_T } from "../assets/decode-worker/decode-protocol";
 import type { IEngineComponent } from "../game/components";
@@ -81,6 +83,7 @@ const FIXED_WINDOW_KEYS: Record<string, string> = { // interface.xdat GamingStat
 const TEX_TARGET_BRACKET = "L2ui.NWindow.target";
 const TEX_MOUSE_TARGET_BRACKET = "L2ui.NWindow.normal"; // UCanvas::Init 0x7f0769, TargetRenderType 1
 const PLEDGE_ICONS = "L2UI_ch3.Pledge.";
+const NO_PLEDGE_ICONS: string[] = [];
 const arrPledgeIcons = ["bluesword", "blueshield", "blueattleader", "blueleader", "redsword", "redshield", "redattleader", "redleader", "war_double", "war_single"].map(name => PLEDGE_ICONS + name);
 const arrGaugeTextures = ["L2UI_CH3.Etc.Minibar_Magic", "L2UI_CH3.Etc.Minibar_Arrow", "L2UI_CH3.Etc.Minibar_water", "L2UI_CH3.Etc.Minibar_Food"];
 const arrGaugeBack = ["L2UI_CH3.Etc.Minibar_Back21", "L2UI_CH3.Etc.Minibar_Back22", "L2UI_CH3.Etc.Minibar_Back23"];
@@ -115,7 +118,7 @@ function getPledgeIcons(plate: Nameplate_T): string[] { // Engine.dll 0x1054ee44
     const isAlly = isSelf || (relation & GamePackets.Relation_T.ALLY) !== 0;
 
     if (isAlly || relation & GamePackets.Relation_T.ENEMY) {
-        if (!(relation & bits.SIEGE)) return [];
+        if (!(relation & bits.SIEGE)) return NO_PLEDGE_ICONS;
 
         const color = isAlly ? "blue" : "red", isAttacker = (relation & bits.ATTACKER) !== 0;
         const icons = [PLEDGE_ICONS + color + (isAttacker ? "sword" : "shield")];
@@ -124,7 +127,7 @@ function getPledgeIcons(plate: Nameplate_T): string[] { // Engine.dll 0x1054ee44
         return icons;
     }
 
-    if (!(relation & GamePackets.Relation_T.WAR)) return [];
+    if (!(relation & GamePackets.Relation_T.WAR)) return NO_PLEDGE_ICONS;
     return [PLEDGE_ICONS + (relation & GamePackets.Relation_T.MUTUAL_WAR ? "war_double" : "war_single")];
 }
 
@@ -180,6 +183,7 @@ const getPlace = (wnd: HTMLElement) => ({ x: parseFloat(wnd.style.left), y: pars
 
 const TOUCH_SCREEN_HEIGHT = 412; // most original windows are up to 401 px high
 const TOUCH_HELP_OPTION = "option:TouchHelp";
+const LOW_SHOTS = 300, LOW_ITEMS = 10; // a shortcut shows a smaller stock in yellow
 const TOUCH_ACTION_RADIUS = 1400; // the nearest monster or drop for the buttons, the original 200 needs a mouse for everything farther
 const TOUCH_TARGET_TIMEOUT = 1500;
 const TOUCH_CAMERA_ASSIST = 0.9; // radians a second when running sideways
@@ -318,6 +322,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
     protected mainWnd: MainWndView_T = null;
     protected skillWnd: SkillWndView_T = null;
     protected mapWnd: MapWndView_T = null;
+    private raidMarkerUntil = 0;
     protected townMapWnd: TownMapWndView_T = null;
     protected macroWnd: MacroWndView_T = null;
     protected pluginsWnd: NCPluginsWnd = null;
@@ -352,6 +357,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
     protected skillPointerDrag: SkillPointerDrag_T = null;
     protected readonly gauges = new Map<GamePackets.GaugeColor_T, { remaining: number, maximum: number, startedAt: number }>();
     protected readonly nameplates = new Map<BaseActor, Nameplate>();
+    protected readonly plateData = new WeakMap<BaseActor, Nameplate_T>();
     protected readonly balloons = new Map<BaseActor, ChatBalloon>();
     protected pickupLabel: GroundItemLabel = null;
 
@@ -529,7 +535,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         }, true);
         window.addEventListener("keydown", event => { // UL2Console 0x100760e7..0x10076126.
             if (event.isComposing || event.key !== "Escape" || this.screen !== "world") return;
-            if ((event.target as HTMLElement).closest(".ndom-item-search, .atlas-search")) return;
+            if ((event.target as HTMLElement).closest(".ndom-item-search, .atlas-search, .ndom-picker-open")) return;
             if (asset.playerController.scriptProperties.get("bCameraWalking")) return;
 
             event.preventDefault();
@@ -549,6 +555,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
             const target = event.target as HTMLElement;
 
             if (event.key !== "Enter" || this.screen !== "world" || this.chatWnd.isInputFocused() || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) return;
+            if (target.closest(".ndom-picker-open, .ndom-look-toggle, .map-place-toggle, .map-directions")) return;
 
             event.preventDefault();
             this.focusChat();
@@ -830,6 +837,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
             const location = { id: quest.id, name: this.strings.npcNames[quest.startNpcId], x: quest.entityX, y: quest.entityY, z: quest.entityZ, isHuntingTarget: quest.isHuntingTarget };
 
             this.mapWnd.setQuestLocation(location);
+            this.manNetwork.community.localDestination = null;
             this.manNetwork.community.questArrowDestination = location;
             this.manNetwork.community.isQuestArrowOn = true;
             this.manNetwork.community.mapMarkers.length = 0;
@@ -870,7 +878,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         this.abnormalStatusWnd.onEnding = names => {
             if (!this.options.game.buffAlert) return;
 
-            this.addSystemMessage(`Ends in a minute: ${names.join(", ")}.`, NWindowStyle.CON_LIGHT_YELLOW_COLOR);
+            this.addSystemMessage(`${useRussian() ? "Закончится через минуту" : "Ends in a minute"}: ${names.join(", ")}.`, NWindowStyle.CON_LIGHT_YELLOW_COLOR);
             void this.manNetwork.getParent().getComponent("audio").playInterfaceSound("ItemSound3.sys_battle_count");
         };
         this.targetStatusWnd = this.skin.createTargetStatusWnd(this.layer);
@@ -915,6 +923,12 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         }
         this.targetStatusWnd.onClose = () => network.cancelTarget();
         this.restartMenuWnd.onRestart = type => network.requestRestartPoint(type);
+        this.restartMenuWnd.onRescue = () => {
+            if (!network.actors.objects.get(network.actors.userId)?.isDead) return;
+
+            if (network.isInParty()) network.say(useRussian() ? "рес" : "res", GamePackets.Say2_T.PARTY);
+            else network.say(useRussian() ? "ресни" : "res me", GamePackets.Say2_T.ALL);
+        };
         for (const wnd of this.getShortCutWnds()) {
             wnd.onUse = (page, slot) => network.useShortCut(page, slot, this.inputCtrl, this.inputShift);
             wnd.onMove = (page, slot, targetPage, targetSlot) => network.moveShortCut(page, slot, targetPage, targetSlot);
@@ -938,7 +952,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         this.lowHpEdges.className = "low-hp";
         this.lowHpEdges.hidden = true;
         this.layer.root.prepend(this.lowHpEdges);
-        this.botsWnd = new NCBotsWnd(this.layer);
+        this.botsWnd = new NCBotsWnd(this.layer, network.huntPotions);
         this.botsWnd.onSay = (text, type) => network.say(text, type);
         this.botsWnd.onInvite = name => this.chatWnd.sendText(`/invite ${name}`);
         this.botsWnd.onWindow = window => this.openFromBots(window);
@@ -952,15 +966,12 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         this.storesWnd.getTargetId = () => network.getTargetId();
         this.storesWnd.onSelect = objectId => network.requestPartyMemberAction(objectId, false, false);
         this.atlasWnd = new NCAtlasWnd(this.layer);
-        this.atlasWnd.getPlayer = () => ({ x: render.player.position.x, y: render.player.position.y, z: render.player.position.z, level: this.statusInfo.level });
-        let guidePlace: GamePackets.Location_T = null;
-
+        this.atlasWnd.getPlayer = () => ({ x: render.player.position.x, y: render.player.position.y, z: render.player.position.z, level: this.statusInfo?.level ?? 0 });
         this.atlasWnd.onGuide = place => {
-            guidePlace = place && { ...place, get z() { return render.player.position.z; } }; // the atlas does not know the height, so it must not delay the arrival
-            network.community.questArrowDestination = guidePlace;
-            network.community.isQuestArrowOn = !!place;
+            // The atlas only knows X and Y. Ignore height when testing arrival.
+            network.community.localDestination = place && { ...place, source: "atlas", get z() { return render.player.position.z; } };
         };
-        this.atlasWnd.isGuiding = () => network.community.isQuestArrowOn && network.community.questArrowDestination === guidePlace;
+        this.atlasWnd.isGuiding = () => network.community.localDestination?.source === "atlas";
         this.targetStatusWnd.hasAtlas = npcId => this.atlasWnd.hasMonster(npcId);
         this.targetStatusWnd.onAtlas = npcId => this.atlasWnd.showMonster(npcId);
         this.playerStatusWnd.onClick = () => network.requestAction(render.player, this.inputShift);
@@ -1087,7 +1098,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         this.helpWnd = this.skin.createNPCHtmlViewer(this.layer, 311, 145, "L2UI_ch3.NpcWnd.Npc2_back");
         this.helpWnd.onLink = path => network.link(path);
         this.helpWnd.onFile = path => { void this.loadHtmlFile(this.helpWnd, path); };
-        this.inventoryWnd = this.skin.createInventoryWnd(this.layer);
+        this.inventoryWnd = this.skin.createInventoryWnd(this.layer, kind => this.manGame.getComponent("asset").refreshWeaponLook(kind));
         this.petWnd = this.skin.createPetWnd(this.layer, this.inventoryWnd);
         this.summonedWnd = this.skin.createSummonedWnd(this.layer, this.inventoryWnd);
         this.summonedWnd.onAction = id => network.useAction(id, this.inputCtrl, this.inputShift);
@@ -1213,6 +1224,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         this.recipeBuyManufactureWnd.onTooltip = this.recipeManufactureWnd.onTooltip;
         this.recipeBuyManufactureWnd.onHideTooltip = this.recipeManufactureWnd.onHideTooltip;
         for (const wnd of [this.recipeManufactureWnd, this.recipeBuyManufactureWnd]) {
+            wnd.onHunt = recipe => this.atlasWnd.showRecipe(recipe, this.inventory);
             wnd.onSelect = () => { if (this.dialogBox.isOpen() && !this.dialogBox.isYesNo()) this.dialogBox.hide(); };
             wnd.onFocusDialog = () => { if (this.dialogBox.isOpen()) this.dialogBox.focus(); };
             wnd.onHide = () => { if (this.dialogBox.owner === wnd.getGrid()) this.dialogBox.hide(); };
@@ -1617,9 +1629,19 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
                     this.dialogBox.owner = wnd.element;
                     return;
                 }
-                if (isSell) network.sellItems(items.filter(item => item.count > 0).map(item => ({ objectId: item.objectId, itemId: item.itemId, count: item.count })));
-                else network.buyItems(items.filter(item => item.count > 0).map(item => ({ itemId: item.itemId, count: item.count })));
-                wnd.setVisible(false);
+                const send = () => {
+                    if (isSell) network.sellItems(items.filter(item => item.count > 0).map(item => ({ objectId: item.objectId, itemId: item.itemId, count: item.count })));
+                    else network.buyItems(items.filter(item => item.count > 0).map(item => ({ itemId: item.itemId, count: item.count })));
+                    wnd.setVisible(false);
+                };
+                const enchanted = isSell ? items.filter(item => item.count > 0 && isEnchanted(item)).map(item => `+${item.enchantLevel} ${this.strings.itemNames[item.itemId]}`) : [];
+
+                if (!enchanted.length) return send();
+                const names = enchanted.slice(0, 3).join(", "), rest = enchanted.length - 3;
+                const text = useRussian() ? `Продать заточенное? ${names}${rest > 0 ? ` и ещё ${rest}` : ""}` : `Sell enchanted items? ${names}${rest > 0 ? ` and ${rest} more` : ""}`;
+
+                this.dialogBox.show(text, DialogType_T.OK_CANCEL, isOk => { if (isOk) send(); }, true, 0, undefined, true);
+                this.dialogBox.owner = wnd.element;
             };
         }
         this.tradeWnd = this.skin.createTradeWnd(this.layer);
@@ -1661,6 +1683,12 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
             if (isDrop) this.tradeWnd.clearSelection();
         };
         this.menuWnd = this.skin.createMenuWnd(this.layer);
+        const potions = network.huntPotions;
+        potions.onChange = () => {
+            this.menuWnd.setPotionCount(potions.mode === "off" ? null : potions.count);
+            this.botsWnd.updatePotions();
+        };
+        potions.onChange();
         this.menuWnd.onSelect = (button: MenuButton_T) => {
             switch (button) {
                 case "characterStatus": this.toggleCharacterStatus(); break;
@@ -1673,6 +1701,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
                 case "bots": this.botsWnd.setVisible(!this.botsWnd.isVisible()); break;
                 case "stores": this.storesWnd.setVisible(!this.storesWnd.isVisible()); break;
                 case "shop": this.openShop(); break;
+                case "raid": network.say(".raid", GamePackets.Say2_T.ALL); break;
                 default: throw new Error(`Unknown menu button '${button}'.`);
             }
         };
@@ -1706,13 +1735,27 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         void this.summonedWnd.setActions(this.strings);
         this.mapWnd = this.skin.createMapWnd(this.layer);
         this.mapWnd.onAtlas = () => this.atlasWnd.setVisible(true);
-        this.guideWnd = new NCGuideWnd(this.layer);
-        this.guideWnd.getGuide = () => network.getParent().getComponent("asset").getWorldGuide();
-        this.guideWnd.onRaids = () => network.session.game.requestBossRecord();
-        this.guideWnd.onPlace = place => {
-            network.community.mapMarkers.length = 0;
-            this.mapWnd.showTarget(place);
+        this.mapWnd.onReturn = place => {
+            if (place) network.community.localDestination = { ...place, source: "death" };
+            else if (network.community.localDestination?.source === "death") network.community.localDestination = null;
         };
+        this.guideWnd = new NCGuideWnd(this.layer);
+        this.guideWnd.getGuide = this.mapWnd.search.getGuide = () => network.getParent().getComponent("asset").getWorldGuide();
+        this.mapWnd.search.getPlayer = this.atlasWnd.getPlayer;
+        this.mapWnd.search.getMonsters = () => this.atlasWnd.loadMonsters();
+        this.mapWnd.getDestination = () => {
+            const point = network.community.localDestination;
+            return point?.source === "guide" ? point : null;
+        };
+        this.mapWnd.onDestination = place => {
+            if (place) network.community.localDestination = {
+                ...place, source: "guide",
+                get z() { return place.hunt ? render.player.position.z : place.z; }
+            };
+            else if (network.community.localDestination?.source === "guide") network.community.localDestination = null;
+        };
+        this.guideWnd.onRaids = () => network.session.game.requestBossRecord();
+        this.guideWnd.onPlace = place => this.mapWnd.showTarget(place, network.community.mapMarkers);
         this.mapWnd.onGuide = () => this.guideWnd.setVisible(!this.guideWnd.isVisible());
         this.mapWnd.onShow = () => {
             const position = this.manRender.player.position;
@@ -1725,6 +1768,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
             this.mapWnd.setQuestLocation(location);
             if (!location) network.community.isQuestArrowOn = false;
             else {
+                network.community.localDestination = null;
                 network.community.questArrowDestination = location;
                 if (!location.isHuntingTarget) network.community.isQuestArrowOn = true;
             }
@@ -1863,7 +1907,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
             if (place) {
                 const [point, x, y] = place, column = (point - 1) % 3 / 2, row = Math.trunc((point - 1) / 3) / 2;
 
-                this.layer.place(element, Math.trunc(column * (width - parseFloat(element.style.width))) + x, Math.trunc(row * (height - parseFloat(element.style.height))) + y);
+                this.layer.place(element, Math.trunc(column * (width - parseFloat(element.style.width))) + x, Math.max(0, Math.trunc(row * (height - parseFloat(element.style.height))) + y));
             }
             if (bars.includes(element as HTMLDivElement)) this.layer.restoreWindow(element, name);
         }
@@ -1879,6 +1923,10 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
 
         document.documentElement.classList.toggle("touch-mode", this.isTouch);
 
+        const beginCommand = () => {
+            this.cancelTouchAttack();
+            this.touchHud?.stopAutoRun();
+        };
         const touchInput = new TouchInput({
             layer: this.layer.root,
             viewport,
@@ -1887,7 +1935,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
             findTarget: (x, y) => input.findTouchTarget(x, y),
             tapName: (x, y) => this.tapTouchName(x, y),
             releaseModifiers: () => this.touchHud?.releaseModifiers(),
-            stopAutoRun: () => this.touchHud?.stopAutoRun(),
+            beginWorldTap: beginCommand,
             getSlotBinding: (x, y, isAimed) => {
                 const [bar, slot] = this.getShortCutSlot(x, y);
 
@@ -1903,7 +1951,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
                 return binding.join(":");
             },
             useSlot: () => {
-                this.touchHud?.stopAutoRun();
+                beginCommand();
                 this.showTouchTarget();
             },
             setCameraHeld: isHeld => input.setCameraAssist(isHeld || !this.touchHud?.options.isCameraAssisted ? 0 : TOUCH_CAMERA_ASSIST),
@@ -1920,8 +1968,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
                 touchInput.cancelAll();
             },
             useAction: id => {
-                this.cancelTouchAttack();
-                this.touchHud.stopAutoRun();
+                beginCommand();
                 const selected = this.manNetwork.useAction(id, this.touchHud.modifiers.ctrl, this.touchHud.modifiers.shift, TOUCH_ACTION_RADIUS);
 
                 if (id === ActionType_T.targetnext && selected) this.showTouchTarget(selected);
@@ -1932,7 +1979,10 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
                     if (targetId === this.manNetwork.getTargetId()) this.attackTouch(started);
                 };
             },
-            setJoystick: yaw => input.setJoystick(yaw),
+            setJoystick: yaw => {
+                if (yaw !== null && this.touchAttackTimer) this.cancelTouchAttack();
+                input.setJoystick(yaw);
+            },
             tapWorld: (x, y) => touchInput.tapWorld(x, y),
             openOptions: () => void this.touchOptionsWnd.toggle(),
             toggleMap: () => this.toggleMap(),
@@ -1960,8 +2010,8 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
                 this.placeTouch();
                 assistCamera();
             },
-            setEditing: isEditing => this.touchHud.setEditing(isEditing),
-            showHelp: () => void this.touchHelpWnd.show()
+            editLayout: action => this.touchHud.editLayout(action),
+            showHelp: () => void this.touchHelpWnd.show(this.touchHud.options.allowAutoRun)
         });
 
         const observer = new MutationObserver(records => {
@@ -1971,8 +2021,10 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
 
         observer.observe(this.layer.root, { subtree: true, attributeFilter: ["hidden"] });
         window.addEventListener("resize", () => this.updateTouchScale());
-        window.addEventListener("focusin", () => this.liftForKeyboard());
-        window.addEventListener("focusout", () => this.liftForKeyboard());
+        // Finish the tap before a focus change moves its button or item under the finger.
+        const afterFocus = () => queueMicrotask(() => this.liftForKeyboard());
+        window.addEventListener("focusin", afterFocus);
+        window.addEventListener("focusout", afterFocus);
         window.visualViewport?.addEventListener("resize", () => this.liftForKeyboard());
         window.visualViewport?.addEventListener("scroll", () => this.liftForKeyboard());
     }
@@ -1999,8 +2051,13 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         if (target?.actor && target.isAttackable && !target.isDead) this.manGame.getComponent("input").showTarget(target.actor as unknown as Object3D);
     }
 
+    protected getNameplatePixelRatio(): number {
+        const ratio = this.manRender.renderer.getPixelRatio();
+        return this.isTouch ? ratio : Math.max(1, Math.floor(ratio));
+    }
+
     protected tapTouchName(x: number, y: number): boolean { // The name over a head is easier to hit than a small or a half hidden body.
-        const { camera, renderer, player } = this.manRender, bounds = renderer.domElement.getBoundingClientRect(), size = bounds.height * Math.max(1, Math.floor(renderer.getPixelRatio())) / renderer.domElement.height;
+        const { camera, renderer, player } = this.manRender, bounds = renderer.domElement.getBoundingClientRect(), size = bounds.height * this.getNameplatePixelRatio() / renderer.domElement.height;
         let nearest: BaseActor = null, reach = Infinity;
 
         for (const [actor, nameplate] of this.nameplates) {
@@ -2025,7 +2082,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         this.touchAttackTimer = 0;
     }
 
-    protected attackTouch(started = performance.now()) { // One button for the whole fight: the nearest monster first, then the attack.
+    protected attackTouch(started = performance.now()) { // One button for the whole fight: the monster that hits you or the nearest one first, then the attack.
         const network = this.manNetwork, { ctrl, shift } = this.touchHud.modifiers, target = network.actors.objects.get(network.getTargetId());
         const attack = () => {
             network.useAction(ActionType_T.attack, ctrl, shift);
@@ -2045,7 +2102,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         const oldTarget = network.getTargetId(), startTime = performance.now();
         if (Math.min(started, startTime) - network.combat.lastTargetDeath < TOUCH_TARGET_TIMEOUT) return;
 
-        const expected = network.useAction(ActionType_T.targetnext, false, false, TOUCH_ACTION_RADIUS);
+        const expected = network.useAction(ActionType_T.targetnext, false, false, TOUCH_ACTION_RADIUS, true);
         this.touchAttackTimer = window.setInterval(() => {
             const id = network.getTargetId(), expired = performance.now() - startTime >= TOUCH_TARGET_TIMEOUT;
             if (expected && id === oldTarget && !expired) return;
@@ -2074,12 +2131,13 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
     }
 
     protected placeTouch() {
-        const layer = this.layer, { width, height, cssScale } = this.nwindow.canvas, insets = getSafeInsets(), { size, isMirrored } = this.touchHud.options;
+        const layer = this.layer, { width, height, cssScale } = this.nwindow.canvas, insets = getSafeInsets();
+        const { isMirrored } = this.touchHud.options, size = this.touchHud.getSize(insets);
         const left = Math.ceil(insets.left / cssScale), right = Math.ceil(insets.right / cssScale), bottom = Math.ceil(insets.bottom / 2 / cssScale);
         const menuX = width - right - RADAR_WIDTH - parseFloat(this.menuWnd.element.style.width);
         const targetX = Math.min(Math.trunc(width / 2 - 86), menuX - 176);
         const chatLeft = Math.trunc((isMirrored ? window.innerWidth - this.touchHud.getStickWidth() : this.touchHud.getStickWidth() + TOUCH_CHAT_BUTTON) / cssScale) - (isMirrored ? parseFloat(this.chatWnd.element.style.width) : 0);
-        const [slotsX, slotsY] = this.touchHud.getOffset("slots");
+        const [slotsX, slotsY] = this.touchHud.getOffset("slots", insets);
         const chatTop = height - bottom - parseFloat(this.chatWnd.element.style.height);
 
         layer.root.style.setProperty("--touch-unscale", String(1 / cssScale));
@@ -2181,7 +2239,10 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         this.loadingWnd.setVisible(screen === "loading");
         this.manRender.radar.isVisible = screen === "world";
         this.touchHud?.setVisible(screen === "world");
-        if (this.touchHud && screen === "world" && !preferences.getItem(TOUCH_HELP_OPTION)) void this.touchHelpWnd.show();
+        if (screen !== "world") {
+            this.touchOptionsWnd?.hide();
+            this.touchHelpWnd?.hide();
+        } else if (this.touchHud && !preferences.getItem(TOUCH_HELP_OPTION)) void this.touchHelpWnd.show(this.touchHud.options.allowAutoRun);
         this.layer.setTransparencyMode(screen === "world" && !this.isTouch && this.options.game.transparencyMode); // 0x10038e93: only children of the game console root take the flag.
 
         if (screen === "loading") {
@@ -2613,6 +2674,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
 
         this.chatWnd.setLoadingAssets(this.screen === "world" ? this.manNetwork.getParent().getComponent("asset").getPendingAssetCount() : 0);
         if (this.screen === "world") {
+            this.manNetwork.huntPotions.tick(this.isHunting && this.huntPressTime === -Infinity);
             this.zoneTitleWnd.updateZone(deltaSeconds, this.manRender.player.position, this.options.game.showZoneTitle);
             this.zoneTitleWnd.tick(deltaSeconds);
             this.screenMessageWnd.tick(deltaSeconds);
@@ -2672,7 +2734,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
 
         this.damageText.anchors.target = this.damageText.anchors.self = null;
         const camera = this.manRender.camera, canvas = this.nwindow.canvas, renderer = this.manRender.renderer;
-        const pixels = Math.max(1, Math.floor(renderer.getPixelRatio()));
+        const pixels = this.getNameplatePixelRatio();
         const width = renderer.domElement.width / pixels, height = renderer.domElement.height / pixels;
         const scale = 2 / (height * camera.projectionMatrix.elements[5]);
 
@@ -2701,7 +2763,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
 
         if (this.manRender.getParent().getComponent("input").isNameHidden()) return; // FDynamicActor::Render 0x8f10ef, DrawChat 0x8e838f
 
-        const plates = this.manNetwork.getNameplates(), player = this.manRender.player;
+        const plates = this.manNetwork.getNameplates(this.plateData), player = this.manRender.player;
         if (plates.length > 24) plates.sort((a, b) => a.actor.position.distanceToSquared(player.position) - b.actor.position.distanceToSquared(player.position));
         let nameCount = 0;
 
@@ -2751,6 +2813,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
                     this.manRender.nameplateScene.add(nameplate);
                 }
                 const bracket = plate.isTarget ? TEX_TARGET_BRACKET : plate.isMouseTarget ? TEX_MOUSE_TARGET_BRACKET : null;
+                const icons = getPledgeIcons(plate);
 
                 nameplate.update(
                     canvas,
@@ -2761,7 +2824,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
                     bracket && canvas.hasTexture(bracket) ? bracket : null,
                     this.getCachedCrest(plate.clanCrestId),
                     this.getCachedCrest(plate.allyCrestId),
-                    getPledgeIcons(plate).filter(icon => canvas.hasTexture(icon))
+                    icons.length ? icons.filter(icon => canvas.hasTexture(icon)) : icons
                 );
                 tmpNameplateAnchor.x = sx / width * 2 - 1;
                 tmpNameplateAnchor.y = 1 - sy / height * 2;
@@ -3037,7 +3100,8 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
             const wasFinishing = coolTime.isFinishing;
 
             coolTime.update(now);
-            if (coolTime.isFinishing && !wasFinishing && coolTime.texture && this.getShortCutWnds().some(wnd => wnd.hasCoolTime(key))) void this.manNetwork.getParent().getComponent("audio").playInterfaceSound("ItemSound.cooltime_end"); // NCShortCutWnd::OnPaint, NWindow RVA 0x106d2d.
+            if (coolTime.isFinishing && !wasFinishing && coolTime.texture && coolTime.durationMs >= 1000 && this.getShortCutWnds().some(wnd => wnd.hasCoolTime(key)))
+                void this.manNetwork.getParent().getComponent("audio").playInterfaceSound("ItemSound.cooltime_end"); // NCShortCutWnd::OnPaint, NWindow RVA 0x106d2d.
             if (!coolTime.texture) this.skillCoolTimes.delete(key);
         }
         if (this.skillWnd) this.skillWnd.renderCoolTimes();
@@ -3085,6 +3149,9 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         if (previous?.objectId !== info.objectId) {
             this.huntStats.reset();
             this.botsWnd.resetCall();
+            this.mapWnd.setDeathLocation(null);
+            this.restartMenuWnd.reset();
+            this.atlasWnd.resetHunt();
         }
     }
 
@@ -3348,6 +3415,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
     public clearQuestLocation() { this.mainWnd.questWnd.clearLocation(); }
 
     public toggleMap(isServer: boolean = false) {
+        if (!isServer) this.raidMarkerUntil = 0;
         this.mapWnd.setVisible(!this.mapWnd.isVisible());
         this.nwindow.playPanelSound("map", !isServer && this.mapWnd.isVisible());
     }
@@ -3368,11 +3436,24 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
 
     public setCursedWeapons(weapons: readonly GamePackets.CursedWeapon_T[]) { this.mapWnd.setCursedWeapons(weapons, this.strings.itemNames); }
     public showBossRecord(record: GamePackets.BossRecord_T) { this.guideWnd.setRecord(record); }
-    public setMapMarkers(markers: readonly GamePackets.Location_T[]) { this.mapWnd.setTargetLocations(markers); }
+    public setMapMarkers(markers: readonly GamePackets.Location_T[]) {
+        // RaidBossBoard refreshes the board, then clears and adds its map marker 500 ms later.
+        // Bring the map above that refresh, without reopening it if the player closed it.
+        if (markers.length === 1 && performance.now() < this.raidMarkerUntil && this.mapWnd.isVisible() &&
+            this.communityWnd.isVisible() && this.communityWnd.viewer.isRaidMap()) {
+            this.raidMarkerUntil = 0;
+            this.mapWnd.showTarget(markers[0]);
+            this.layer.activate(this.mapWnd.element);
+        } else this.mapWnd.setTargetLocations(markers);
+    }
 
     public showTownMap(info: GamePackets.TownMap_T) { void this.townMapWnd.show(info); }
 
-    public showMap(_mapId: number) { this.toggleMap(true); } // NWindow 0x1005bcf0..0x1005bd66: both packet branches play sound16.
+    public showMap(mapId: number) {
+        const raid = mapId === -1 && this.communityWnd.isVisible() && this.communityWnd.viewer.isLocatingRaid();
+        this.raidMarkerUntil = raid ? performance.now() + 3000 : 0;
+        if (!raid || !this.mapWnd.isVisible()) this.toggleMap(true);
+    }
 
 
     public showRefineryWnd(isRemoval: boolean) {
@@ -3399,7 +3480,10 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
     }
 
     public clearMultiSell(listId: number) { this.vipShopWnd.clear(listId); }
-    public showMultiSell(list: GamePackets.MultiSellList_T) { void this.vipShopWnd.show(list); }
+    public showMultiSell(list: GamePackets.MultiSellList_T) {
+        this.communityWnd.viewer.finishShopList(list.listId);
+        void this.vipShopWnd.show(list);
+    }
     public showPrivateStoreBuy(list: GamePackets.PrivateStoreBuyList_T, ownerName: string) { void this.privateBuyWnd.showBuyStore(list, ownerName); }
     public showPrivateStoreSell(list: GamePackets.PrivateStoreSellList_T, ownerName: string) { void this.privateShopWnd.showStore(list, ownerName); }
     public showPrivateStoreManageSell(list: GamePackets.PrivateStoreManageSell_T) { void this.privateShopWnd.showManageStore(list); }
@@ -3481,7 +3565,10 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         void this.hennaInfoWnd.show(info, isRemove);
     }
 
-    public showShop(isSell: boolean, money: number, items: GamePackets.ShopItem_T[]) { void this.shopWnd.show(isSell, money, items); }
+    public showShop(isSell: boolean, money: number, items: GamePackets.ShopItem_T[]) {
+        if (!isSell) this.communityWnd.viewer.finishShopList(this.manNetwork.items.shopBuyListId);
+        void this.shopWnd.show(isSell, money, items);
+    }
     public showWarehouse(isWithdraw: boolean, list: GamePackets.WarehouseList_T) {
         this.npcHtmlViewer.setVisible(false);
         if (!isWithdraw) this.inventoryWnd.setVisible(false);
@@ -3609,7 +3696,10 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         this.inventoryWnd.updateOrder(change, item.objectId, item.isEquipped, item.type2 === GamePackets.ItemType2_T.TYPE2_QUEST);
     }
 
-    public setInventoryOrderOwner(name: string, namespace: number) { this.inventoryWnd.setOrderOwner(name, namespace); }
+    public setInventoryOrderOwner(name: string, namespace: number) {
+        this.inventoryWnd.setOrderOwner(name, namespace);
+        this.mapWnd.search.setOwner(name, namespace);
+    }
     public setWindowOwner(owner: string) {
         if (owner === this.nwindow.getWindowOwner()) return;
 
@@ -3643,10 +3733,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         const range = preferences.getItem("pawnRange:*");
 
         this.manRender.setPawnRange(range === null ? this.manNetwork.getParent().getComponent("asset").userConfig.clippingRange.pawn : JSON.parse(range));
-        const ui = this.manNetwork.getParent().getComponent("ui"), fogPreset = preferences.getItem("fogPreset:*");
-
-        // The middle distance keeps a second terrain sector out of memory in the starting town.
-        ui.setFogPreset(fogPreset ?? (this.isTouch ? "3" : ui.fogPreset));
+        this.manNetwork.getParent().getComponent("ui").setFogPreset(readFogPreset(this.isTouch), false);
     }
 
     public setPawnRange(range: number) {
@@ -3806,7 +3893,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
 
     public isAutoTrackingPawnEnabled() { return this.options.game.autoTrackingPawn; }
 
-    public isQuestArrowEnabled() { return this.options.game.arrowMode && this.mainWnd.questWnd.getLocationChecked(); } // NWindow 0x100826e0
+    public isQuestArrowEnabled(mapRoute = false) { return this.options.game.arrowMode && (mapRoute || this.mainWnd.questWnd.getLocationChecked()); } // NWindow 0x100826e0
 
     public getGameOptions() { return { ...this.options.game, windowKeyBindings: { ...this.options.game.windowKeyBindings } }; }
 
@@ -3868,6 +3955,9 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         this.mainWnd.questWnd.setInventory(items);
         this.recipeManufactureWnd.setInventory(items);
         this.recipeBuyManufactureWnd.setInventory(items);
+        const progress = this.atlasWnd.updateRecipe(items);
+
+        if (progress && this.screen === "world") this.addSystemMessage(progress, NWindowStyle.VALUE_COLOR);
         if (this.isTouch) {
             const weapon = items.find(item => item.isEquipped && this.strings.itemInfos[item.itemId]?.templateClass === "weapon");
             this.shopWnd.setWeapon(weapon ? this.strings.itemInfos[weapon.itemId] : null);
@@ -4188,7 +4278,10 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
         this.setHunting(isHunting);
         if (!requested || !isChanged) return false; // show the reason for a rejected start
 
-        this.addSystemMessage(!isHunting ? "Автоохота остановлена." : this.zoneKind === PEACE_ZONE ? "Автоохота включена. Если ты в городе, выйди за ворота: мобы там." : "Автоохота включена.", NWindowStyle.VALUE_COLOR);
+        const [ru, en] = !isHunting ? ["Автоохота остановлена.", "Auto hunt stopped."]
+            : this.zoneKind === PEACE_ZONE ? ["Автоохота включена. Если ты в городе, выйди за ворота: мобы там.", "Auto hunt is on. If you are in town, go outside the gates: the monsters are there."] : ["Автоохота включена.", "Auto hunt is on."];
+
+        this.addSystemMessage(useRussian() ? ru : en, NWindowStyle.VALUE_COLOR);
         if (!isHunting || this.isHuntChecked) return true;
 
         this.isHuntChecked = true;
@@ -4204,6 +4297,7 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
             case "stores": this.storesWnd.setVisible(true); break;
             case "map": if (!this.mapWnd.isVisible()) this.toggleMap(); break;
             case "shop": this.openShop(); break;
+            case "adventure": this.manNetwork.bypass("_bbsadventure " + (useRussian() ? "ru" : "en")); break;
             case "buffer": this.communityWnd.openTab(0, "bypass _bbstop;buffer/main.html"); break;
         }
     }
@@ -4238,7 +4332,12 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
 
         switch (shortcut.type) {
             case GamePackets.ShortCutType_T.TYPE_ITEM:
-                if (item) entry = { icon: strings.itemIcons[item.itemId], label: strings.itemNames[item.itemId], tooltip: `${strings.itemNames[item.itemId]} (${item.count.toLocaleString("en-US")})`, skillId: -item.itemId, isAutoSoulShot }; // reuse times of items live under negative ids
+                if (item) {
+                    const { consumeType, etcType } = strings.itemInfos[item.itemId], isShot = isAutoShot(item.itemId) || etcType === ItemEtcType_T.Arrow;
+
+                    entry = { icon: strings.itemIcons[item.itemId], label: strings.itemNames[item.itemId], tooltip: `${strings.itemNames[item.itemId]} (${item.count.toLocaleString("en-US")})`, skillId: -item.itemId, isAutoSoulShot }; // reuse times of items live under negative ids
+                    if (consumeType !== ItemConsumeType_T.Normal) entry.count = { value: item.count, isLow: item.count < (isShot ? LOW_SHOTS : LOW_ITEMS) };
+                }
                 break;
             case GamePackets.ShortCutType_T.TYPE_SKILL: {
                 const info = NCTooltip.shortcutSkill(strings, shortcut.id, shortcut.level);
@@ -4268,11 +4367,12 @@ export class NConsoleWnd implements IEngineComponent<GameManager> {
     }
 
     public showDeath(options: boolean[]) {
+        this.mapWnd.setDeathLocation(this.manRender.player.position);
         this.restartMenuWnd.setOptions(options);
         this.restartMenuWnd.setVisible(true);
     }
 
-    public hideDeath() { this.restartMenuWnd.setVisible(false); }
+    public hideDeath() { this.restartMenuWnd.reset(); }
     public getZoneName(x: number, y: number, z: number): string { return this.nwindow.getZoneName(x, y, z); }
 }
 

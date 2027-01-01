@@ -1,8 +1,9 @@
-import { Matrix4, Matrix3, Vector3, Quaternion } from "three";
+import { Matrix4, Matrix3, Vector3, Quaternion, type BufferGeometry } from "three";
 import { generateUUID } from "three/src/math/MathUtils";
 import buildTriangleIndex from "../../physics/triangle-index";
 import equalScriptProperties from "../../ue-script/equal-script-properties";
 import { buildStaticLightIndices } from "./static-lighting";
+import { BatchSway } from "./batch-sway";
 import type { DecodeLibrary, Vector3Arr, IBaseObjectOrInstanceDecodeInfo, IGeometryDecodeInfo } from "@l2js/engine";
 import type { IMaterialGroupDecodeInfo } from "@l2js/engine/contracts/material";
 import type { StaticMeshBatchManifest_T, StaticMeshBatchInfo_T, BatchElement_T, BatchElementGroup_T, BatchLightEntry_T, BatchHardwareLighting_T, IStaticMeshSwayDecodeInfo, IStaticMeshActorDecodeInfo, IMaterialInstancedDecodeInfo, ILightInstanceDecodeInfo } from "@l2js/engine/contracts/mesh";
@@ -567,7 +568,7 @@ export function shareBatchScriptProperties(manifest: StaticMeshBatchManifest_T):
     }
 }
 
-export function buildStaticMeshBatchData(library: DecodeLibrary): StaticMeshBatchManifest_T {
+export function buildStaticMeshBatchData(library: DecodeLibrary, owned?: WeakSet<ArrayBuffer>): StaticMeshBatchManifest_T {
     const manifest: StaticMeshBatchManifest_T = { batches: [], unbatchable: [] };
 
     (library as any).staticMeshBatches = manifest;
@@ -709,7 +710,13 @@ export function buildStaticMeshBatchData(library: DecodeLibrary): StaticMeshBatc
                 actors,
                 colliderIndices,
                 actorColliderIndices: mergedColliderIndices,
-                actorColliders: actors.flatMap((actor, index) => actorColliderIndices[index]?.length ? [{ actor, indexCount: actorColliderIndices[index].length, collisionIndex: actorColliderIndices[index].length < 384 ? null : buildTriangleIndex(attributes.positions, actorColliderIndices[index], true), staticMeshCollision: library.geometries[actor.instance.mesh.geometry].staticMeshCollision }] : []),
+                actorColliders: actors.flatMap((actor, index) => {
+                    const indices = actorColliderIndices[index];
+                    if (!indices?.length) return [];
+                    // setCollisionActors takes a view of the merged bounds when the group blocks actors.
+                    const collisionIndex = indices.length < 384 ? null : buildTriangleIndex(attributes.positions, indices, !colliderIndices);
+                    return [{ actor, indexCount: indices.length, collisionIndex, staticMeshCollision: library.geometries[actor.instance.mesh.geometry].staticMeshCollision }];
+                }),
                 lights: mergedLights,
                 staticLighting,
                 perActorAmbient,
@@ -724,11 +731,94 @@ export function buildStaticMeshBatchData(library: DecodeLibrary): StaticMeshBatc
     });
 
     shareBatchScriptProperties(manifest);
+    if (owned) collectBatchBuffers(library, owned);
 
     return manifest;
 }
 
-export function restorePreparedBatches(library: DecodeLibrary): void {
+function addBatchBuffer(target: WeakSet<ArrayBuffer> | Set<ArrayBuffer>, view: unknown): void {
+    if (ArrayBuffer.isView(view) && view.buffer instanceof ArrayBuffer && view.byteLength === view.buffer.byteLength)
+        target.add(view.buffer);
+}
+
+// The merger allocates these buffers per sector. Source meshes, materials,
+// script data and per-actor collision models can be shared across sectors.
+function collectBatchBuffers(library: DecodeLibrary, target: WeakSet<ArrayBuffer> | Set<ArrayBuffer>): void {
+    const add = (view: unknown) => addBatchBuffer(target, view);
+
+    function addIndex(index: IGeometryDecodeInfo["collisionIndex"]) {
+        if (!index) return;
+        add(index.offsets);
+        add(index.triangleIndices);
+        add(index.marks);
+        add(index.triangleBounds);
+    }
+
+    for (const batch of library.staticMeshBatches.batches) {
+        const mesh = library.geometries[batch.geometry];
+        for (const attribute of Object.values(mesh.attributes)) add(attribute);
+        add(mesh.indices);
+        addIndex(mesh.collisionIndex);
+        add(batch.actorColliderIndices);
+        add(batch.staticLighting?.glow);
+        add(batch.staticLighting?.offsets);
+        add(batch.staticLighting?.indices);
+        for (const collider of batch.actorColliders) addIndex(collider.collisionIndex);
+    }
+}
+
+const sectorBuffers = new WeakMap<DecodeLibrary, { buffers: Set<ArrayBuffer>, attributes: BufferGeometry["attributes"][] }>();
+
+export function ownTransferredBatches(library: DecodeLibrary, packSway = false): void {
+    if (!library.staticMeshBatches?.batches.length || !ArrayBuffer.prototype.transfer) return;
+    const buffers = new Set<ArrayBuffer>();
+    collectBatchBuffers(library, buffers);
+    if (packSway) for (const batch of library.staticMeshBatches.batches) BatchSway.pack(library.geometries[batch.geometry], buffers);
+    sectorBuffers.set(library, { buffers, attributes: [] });
+}
+
+// Registered before the first draw, while lighting is still a CPU attribute.
+// The sortable index and these attributes are created for this merged mesh only.
+export function ownBatchDrawBuffers(library: DecodeLibrary, geometry: BufferGeometry): void {
+    const sector = sectorBuffers.get(library);
+    const position = geometry.attributes.position.array.buffer;
+    if (!(position instanceof ArrayBuffer) || !sector?.buffers.has(position)) return;
+
+    const { buffers } = sector;
+    sector.attributes.push(geometry.attributes);
+    addBatchBuffer(buffers, geometry.index?.array);
+    for (const name of ["actorRangeIgnored", "batchLayer", "hardwareSun", "lighting", "sunAffected"])
+        addBatchBuffer(buffers, geometry.attributes[name]?.array);
+}
+
+export function releaseTransferredBatches(library: DecodeLibrary): void {
+    const sector = sectorBuffers.get(library);
+    if (!sector) return;
+
+    sectorBuffers.delete(library);
+    // Both LOD attributes can be created long after the first draw.
+    for (const attributes of sector.attributes) {
+        addBatchBuffer(sector.buffers, attributes.lodBillboard?.array);
+        addBatchBuffer(sector.buffers, attributes.lodFade?.array);
+    }
+    for (const buffer of sector.buffers) if (buffer.byteLength) buffer.transfer(0);
+}
+
+// Keep the source meshes and actor order. The page still needs the live batches,
+// so remove derived buffers only from the copy passed to the cache serializer.
+export function compactPreparedBatches(library: DecodeLibrary) {
+    const geometries = { ...library.geometries };
+    const batches = library.staticMeshBatches.batches.map(({ uuid, name, geometry, materials, actors, batchElements }) => {
+        delete geometries[geometry];
+        return { uuid, name, geometry, materials, actors, batchElements };
+    });
+
+    // The existing reader recognizes prepared sectors by their sound table.
+    // Local sectors retain all their sounds inline, with no external parts.
+    return { ...library, geometries, staticMeshBatches: { ...library.staticMeshBatches, batches }, preparedSounds: new Map<string, [string, number]>() };
+}
+
+export function restorePreparedBatches(library: DecodeLibrary, owned?: WeakSet<ArrayBuffer>): void {
     const { batches } = library.staticMeshBatches;
     if (!batches.length) return;
 
@@ -738,7 +828,7 @@ export function restorePreparedBatches(library: DecodeLibrary): void {
         materials: { ...library.materials },
         leafActors: batches.map(batch => batch.actors.slice())
     };
-    const rebuilt = buildStaticMeshBatchData(scratch);
+    const rebuilt = buildStaticMeshBatchData(scratch, owned);
 
     if (rebuilt.unbatchable.length || rebuilt.batches.length !== batches.length || batches.some((batch, index) => {
         const { actors } = rebuilt.batches[index];

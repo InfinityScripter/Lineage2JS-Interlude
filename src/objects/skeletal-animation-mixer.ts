@@ -2,15 +2,15 @@ import { AnimationMixer, AnimationAction, KeyframeTrack, Object3D, NormalAnimati
 
 type Overlay_T = { restoreAnimPose(): void, applyAnimPose(): void };
 type Tweening_T = { releaseTween(time: number): void };
-type RootState_T = { object: Object3D, skeleton: ClipPosed_T, poseRequirements: PoseRequirements_T, frame: number, count: number, checkedFrame: number, deferredFrame: number, appliedFrame: number, activeBindings: number, constantState: ActionState_T, constantFrame: number, constantVersion: number, fastActions: any[], fastTimes: number[], slowActions: any[], bindingCount: number, bindingVersion: number, bindings: any[], bindingStates: BindingState_T[], lazyFrame: number, lazyActions: ActionState_T[], lazyTimes: number[], lazySlowActions: any[], lazySlowTimes: number[], lazySlowWeights: number[] };
+type RootState_T = { object: Object3D, skeleton: ClipPosed_T, poseRequirements: PoseRequirements_T, frame: number, count: number, checkedFrame: number, deferredFrame: number, appliedFrame: number, activeBindings: number, constantState: ActionState_T, constantFrame: number, constantVersion: number, fastAction: ActionState_T, fastTime: number, slowActions: any[], bindingCount: number, bindingVersion: number, bindings: any[], bindingStates: BindingState_T[], lazyFrame: number, lazyAction: ActionState_T, lazyTime: number, lazySlowActions: any[], lazySlowTimes: number[], lazySlowWeights: number[] };
 type PoseRequirements_T = { version: number };
-type BindingState_T = { root: RootState_T, target: Object3D, frame: number, wasFast: boolean, isLazyBone: boolean, lazyVersion: number };
+type BindingState_T = { root: RootState_T, target: Object3D, frame: number, wasFast: boolean, isLazyBone: boolean, lazyVersion: number, blendedFrame: number };
 type TrackResult_T = { frame: number, time: number, value: ArrayLike<number> };
 type ChannelState_T = { binding: BindingState_T, property: any, track: KeyframeTrack, interpolant: any, constant: Float32Array, result: TrackResult_T, kind: number, index: number };
 type ActionState_T = { root: RootState_T, channels: ChannelState_T[], activeChannels: ChannelState_T[], varyingChannels: ChannelState_T[], activeVersion: number, clipPose: ClipPose_T };
 
 export type ClipPose_T = { tracks: { bone: Object3D, track: KeyframeTrack, isQuaternion: boolean }[], framerate: number, lastFrame: number };
-type ClipPosed_T = { setClipPose(clipPose: ClipPose_T, clipTime: number): void, clearClipPose(): void };
+type ClipPosed_T = { poseHeld?: boolean, setClipPose(clipPose: ClipPose_T, clipTime: number): void, clearClipPose(): void };
 
 const cacheDeferredRoots = new WeakMap<Object3D, SkeletalAnimationMixer>();
 const cachePoseRequirements = new WeakMap<Object3D, PoseRequirements_T>();
@@ -118,6 +118,8 @@ export class SkeletalAnimationMixer extends AnimationMixer {
     protected readonly overlays = new Set<Overlay_T>();
     protected readonly rootStates = new WeakMap<Object3D, RootState_T>();
     protected readonly actionStates = new WeakMap<AnimationAction, ActionState_T>();
+    private stoppedAt: WeakMap<AnimationAction, number> = null;
+    private nextTrim = 0;
     protected readonly bindingStates = new WeakMap<object, BindingState_T>();
     protected readonly constantTracks = new WeakMap<KeyframeTrack, Float32Array>();
     protected readonly trackResults = new WeakMap<KeyframeTrack, TrackResult_T>();
@@ -171,6 +173,29 @@ export class SkeletalAnimationMixer extends AnimationMixer {
         this.suspendedRoots.delete(root);
     }
 
+    protected _takeBackAction(action: AnimationAction): void {
+        (AnimationMixer.prototype as any)._takeBackAction.call(this, action);
+        this.stoppedAt?.set(action, this.time);
+    }
+
+    // A cached action keeps an interpolant and a binding per track on each
+    // mesh. Keep recent transitions warm, but let clipAction rebind old ones.
+    public trimStoppedActions(): void {
+        if (this.time < this.nextTrim) return;
+        this.nextTrim = this.time + 2;
+        this.stoppedAt ??= new WeakMap();
+
+        const mixer = this as any;
+        // Three moves the last inactive action into the removed slot.
+        for (let i = mixer._actions.length - 1; i >= mixer._nActiveActions; i--) {
+            const action: AnimationAction = mixer._actions[i];
+            const stopped = this.stoppedAt.get(action);
+            if (stopped === undefined) this.stoppedAt.set(action, this.time);
+            else if (this.time - stopped >= 8 && this.existingAction(action.getClip(), action.getRoot()) === action)
+                this.uncacheAction(action.getClip(), action.getRoot());
+        }
+    }
+
     protected _lendBinding(binding: any): void {
         (AnimationMixer.prototype as any)._lendBinding.call(this, binding);
         const state = this.bindingStates.get(binding);
@@ -197,7 +222,7 @@ export class SkeletalAnimationMixer extends AnimationMixer {
 
         const root = action.getRoot() as Object3D;
         let rootState = this.rootStates.get(root);
-        if (!rootState) this.rootStates.set(root, rootState = { object: root, skeleton: (root as any).skeleton && (root as any).skeleton.setClipPose ? (root as any).skeleton : null, poseRequirements: getPoseRequirements(root), frame: -1, count: 0, checkedFrame: -1, deferredFrame: -1, appliedFrame: -1, activeBindings: 0, constantState: null, constantFrame: -1, constantVersion: -1, fastActions: [], fastTimes: [], slowActions: [], bindingCount: 0, bindingVersion: -1, bindings: [], bindingStates: [], lazyFrame: -1, lazyActions: [], lazyTimes: [], lazySlowActions: [], lazySlowTimes: [], lazySlowWeights: [] });
+        if (!rootState) this.rootStates.set(root, rootState = { object: root, skeleton: (root as any).skeleton && (root as any).skeleton.setClipPose ? (root as any).skeleton : null, poseRequirements: getPoseRequirements(root), frame: -1, count: 0, checkedFrame: -1, deferredFrame: -1, appliedFrame: -1, activeBindings: 0, constantState: null, constantFrame: -1, constantVersion: -1, fastAction: null, fastTime: 0, slowActions: [], bindingCount: 0, bindingVersion: -1, bindings: [], bindingStates: [], lazyFrame: -1, lazyAction: null, lazyTime: 0, lazySlowActions: [], lazySlowTimes: [], lazySlowWeights: [] });
         const channels: ChannelState_T[] = [], tracks = action.getClip().tracks;
 
         for (let i = 0; i < tracks.length; i++) {
@@ -211,7 +236,7 @@ export class SkeletalAnimationMixer extends AnimationMixer {
 
             let target = this.bindingStates.get(mixer);
             if (!target) {
-                this.bindingStates.set(mixer, target = { root: rootState, target: binding.targetObject, frame: -1, wasFast: false, isLazyBone: false, lazyVersion: -1 });
+                this.bindingStates.set(mixer, target = { root: rootState, target: binding.targetObject, frame: -1, wasFast: false, isLazyBone: false, lazyVersion: -1, blendedFrame: -1 });
                 this.bindingVersion++;
             }
             const track = tracks[i], size = track.getValueSize();
@@ -230,15 +255,29 @@ export class SkeletalAnimationMixer extends AnimationMixer {
             channels.push({ binding: target, property, track, interpolant, constant, result, kind, index: 1 });
         }
 
-        const clip = action.getClip() as any, lastFrame = Math.round(clip.duration * clip.framerate);
-        const isSampled = clip.framerate > 0 && Math.abs(clip.duration * clip.framerate - lastFrame) < 1e-3 && channels.every(channel => channel.constant || channel.kind !== 0 && (channel.property === channel.binding.target.position || channel.property === channel.binding.target.quaternion) && channel.track.times.every(time => {
-            const frame = time * clip.framerate;
-            return frame >= 0 && frame <= lastFrame + 1e-3 && Math.abs(frame - Math.round(frame)) < 1e-3;
-        }));
-
-        state = { root: rootState, channels, activeChannels: null, varyingChannels: null, activeVersion: -1, clipPose: !isSampled ? null : { tracks: channels.filter(channel => !channel.constant).map(channel => ({ bone: channel.binding.target, track: channel.track, isQuaternion: channel.kind === 2 })), framerate: clip.framerate, lastFrame } };
+        const clipPose = rootState.skeleton ? this.prepareClipPose(action, channels) : null;
+        state = { root: rootState, channels, activeChannels: null, varyingChannels: null, activeVersion: -1, clipPose };
         this.actionStates.set(action, state);
         return state;
+    }
+
+    protected prepareClipPose(action: AnimationAction, channels: ChannelState_T[]): ClipPose_T | null {
+        const clip = action.getClip() as any, framerate = clip.framerate, lastFrame = Math.round(clip.duration * framerate);
+        if (!(framerate > 0 && Math.abs(clip.duration * framerate - lastFrame) < 1e-3)) return null;
+
+        const tracks: ClipPose_T["tracks"] = [];
+        for (let i = 0; i < channels.length; i++) {
+            const channel = channels[i];
+            if (channel.constant) continue;
+            const bone = channel.binding.target, track = channel.track;
+            if (!channel.kind || channel.property !== bone.position && channel.property !== bone.quaternion) return null;
+            for (let j = 0; j < track.times.length; j++) {
+                const frame = track.times[j] * framerate;
+                if (!(frame >= 0 && frame <= lastFrame + 1e-3 && Math.abs(frame - Math.round(frame)) < 1e-3)) return null;
+            }
+            tracks.push({ bone, track, isQuaternion: channel.kind === 2 });
+        }
+        return { tracks, framerate, lastFrame };
     }
 
     protected getBindingStates(): BindingState_T[] {
@@ -314,10 +353,10 @@ export class SkeletalAnimationMixer extends AnimationMixer {
             if (state && state.root.checkedFrame !== frame) {
                 const root = state.root;
                 root.checkedFrame = frame;
-                if (!isRendered(object)) { // UE2 poses a skeletal mesh in GetFrame when it is drawn or a bone is asked for, animation time still ticks
+                if (root.skeleton?.poseHeld || !isRendered(object)) { // UE2 poses a skeletal mesh in GetFrame when it is drawn or a bone is asked for, animation time still ticks
                     root.deferredFrame = frame;
                     this.arrDeferredRoots.push(root);
-                    root.fastActions.length = 0; root.fastTimes.length = 0; root.slowActions.length = 0; root.bindingCount = 0;
+                    root.fastAction = null; root.slowActions.length = 0; root.bindingCount = 0;
                     cacheDeferredRoots.set(object, this);
                 }
             }
@@ -335,8 +374,11 @@ export class SkeletalAnimationMixer extends AnimationMixer {
             const clipTime = action._updateTime(deltaTime * action._updateTimeScale(time));
             if (action._updateWeight(time) === 0) continue; // a non-looping action that finished this frame disables itself before accumulating
             if (state.root.deferredFrame === frame) {
-                state.root.fastActions.push(action);
-                state.root.fastTimes.push(clipTime);
+                // The fast path requires exactly one unblended action on this root.
+                const root = state.root;
+                root.fastAction = state;
+                root.fastTime = clipTime;
+                if (root.skeleton?.poseHeld && root.constantState === state && root.constantFrame === frame - 1) root.constantFrame = frame; // the bones stay as they are, constant tracks included
             } else {
                 this.arrFastActions.push(action);
                 this.arrFastTimes.push(clipTime);
@@ -390,9 +432,9 @@ export class SkeletalAnimationMixer extends AnimationMixer {
         if (root.deferredFrame === frame) {
             root.deferredFrame = -1;
 
-            for (let i = 0; i < root.fastActions.length; i++) {
-                const action = root.fastActions[i];
-                this.evaluateChannels(this.getActionState(action), root.fastTimes[i], frame);
+            if (root.fastAction) {
+                this.evaluateChannels(root.fastAction, root.fastTime, frame);
+                root.fastAction = null;
             }
             for (let i = 0; i < root.slowActions.length; i++) root.slowActions[i]._update(this.time, 0, this.direction, accuIndex);
             for (let i = 0; i < root.bindings.length; i++)
@@ -402,8 +444,9 @@ export class SkeletalAnimationMixer extends AnimationMixer {
         if (all && root.lazyFrame === frame) {
             const mixer = this as any, states = this.getBindingStates();
 
-            for (let i = 0; i < root.lazyActions.length; i++) {
-                const channels = root.lazyActions[i].channels, clipTime = root.lazyTimes[i];
+            if (root.lazyAction) {
+                const channels = root.lazyAction.channels, clipTime = root.lazyTime;
+                root.lazyAction = null;
 
                 for (let j = 0; j < channels.length; j++)
                     if (isLazyBone(channels[j].binding)) this.evaluateChannel(channels[j], clipTime, frame);
@@ -439,7 +482,7 @@ export class SkeletalAnimationMixer extends AnimationMixer {
     protected evaluateChannels(state: ActionState_T, clipTime: number, frame: number): void {
         const root = state.root, poseRequirements = root.poseRequirements;
         const isComplete = this.cachedBindingVersion === this.bindingVersion && state.channels.length === root.activeBindings;
-        const isSteady = isComplete && state.activeVersion === poseRequirements.version && root.constantState === state && root.constantFrame === frame - 1 && root.constantVersion === this.bindingVersion;
+        const isSteady = isComplete && state.activeVersion === poseRequirements.version && root.constantState === state && root.constantFrame >= frame - 1 && root.constantVersion === this.bindingVersion;
 
         if (root.skeleton) {
             if (isSteady && state.clipPose) root.skeleton.setClipPose(state.clipPose, clipTime);
@@ -469,8 +512,8 @@ export class SkeletalAnimationMixer extends AnimationMixer {
         }
         if (state.activeChannels.length === state.channels.length) return;
         this.markLazy(root, frame);
-        root.lazyActions.push(state);
-        root.lazyTimes.push(clipTime);
+        root.lazyAction = state;
+        root.lazyTime = clipTime;
     }
 
     protected updateSlowAction(action: any, state: ActionState_T, time: number, deltaTime: number, direction: number, accuIndex: number, frame: number): void { // AnimationAction._update without the lazy bones
@@ -513,7 +556,7 @@ export class SkeletalAnimationMixer extends AnimationMixer {
         if (root.lazyFrame === frame) return;
 
         root.lazyFrame = frame;
-        root.lazyActions.length = 0; root.lazyTimes.length = 0;
+        root.lazyAction = null;
         root.lazySlowActions.length = 0; root.lazySlowTimes.length = 0; root.lazySlowWeights.length = 0;
         cacheDeferredRoots.set(root.object, this);
     }
@@ -537,9 +580,10 @@ export class SkeletalAnimationMixer extends AnimationMixer {
     protected applyBinding(binding: any, state: BindingState_T, frame: number, accuIndex: number): void {
         if (state && (state.frame === frame || state.wasFast && state.root.appliedFrame === frame)) return;
         if (this.suspendedRoots.has(binding.binding.rootNode)) return;
-        if (state && state.wasFast) {
-            binding.binding.getValue(binding.buffer, (2 - accuIndex) * binding.valueSize); // the mixer compares against the last applied value, which the fast path never stored
+        if (state) {
+            if (state.wasFast || state.blendedFrame !== frame - 1) binding.binding.getValue(binding.buffer, (2 - accuIndex) * binding.valueSize); // the mixer compares against the last applied value, which neither the fast path nor a skipped frame stored
             state.wasFast = false;
+            state.blendedFrame = frame;
         }
         binding.apply(accuIndex);
     }

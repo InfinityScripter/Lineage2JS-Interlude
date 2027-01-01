@@ -15,12 +15,14 @@ import PawnCrowd from "../../objects/pawn-crowd";
 import type PawnMesh from "../../objects/pawn-mesh";
 import type { SectorObject } from "../../objects/zone-object";
 import { getProperty, setProperty } from "../../ue-script/vm";
+import { isTouchMode } from "../../touch/touch-mode";
 import { CLIPPING_RANGE_SCALE } from "../l2-env";
 import type PawnRenderableComponent from "./pawn-renderable-component";
 import type ProjectorComponent from "./projector-component";
 
 const MIN_ACTOR_DELTA = Math.fround(0.0005);
 const MAX_ACTOR_DELTA = Math.fround(0.4);
+const DISTANT_POSE = 500, SLOW_DISTANT_POSE = 900; // a pawn beyond this distance from the camera is posed every other frame
 
 type PawnLocation_T = { position: Vector3, sector: SectorObject | null, leafIndex: number | null };
 
@@ -35,15 +37,17 @@ function resetDynamicActorFilter(pawn: BaseActor): boolean {
 }
 
 export class PawnCrowdComponent {
+    public readonly isTouch = isTouchMode();
     protected readonly pawnCrowd: PawnCrowd;
     public readonly pawnRenderables = new Set<PawnRenderableComponent>();
     public isPicture = false; // the character stands before a picture, there is no level around
     protected readonly arrVisiblePawns: PawnRenderableComponent[] = [];
     protected pawnRange: number = null;
     protected pawnLimit = 10000;
+    protected poseTurn = 0;
 
     public constructor(protected readonly renderer: WebGLRenderer, protected readonly scene: Scene, protected readonly projectors: ProjectorComponent, protected readonly sectors: ReadonlyMap<number, ReadonlyMap<number, SectorObject>>, protected readonly resolvePawnLocation: (actor: Object3D) => PawnLocation_T, protected readonly getDefaultPawnRange: () => number) {
-        this.pawnCrowd = new PawnCrowd(renderer);
+        this.pawnCrowd = new PawnCrowd(renderer, this.isTouch);
     }
 
     public attach(): void { this.scene.add(this.pawnCrowd); }
@@ -118,9 +122,16 @@ export class PawnCrowdComponent {
     }
 
     public updateAnimationSimulation(player: Player, currentTime: number): void {
+        let turn = ++this.poseTurn;
+
         for (const component of this.pawnRenderables) {
             const pawn = component.getParent(), animation = pawn.findComponent<AnimationComponent>("animation");
-            if (animation) animation.setSimulationEnabled((pawn === player || pawn.isInteractive()) && !pawn.isInStasis(currentTime));
+            // Picture previews have no level, so the world interaction and stasis checks don't apply.
+            if (!animation) continue;
+            animation.setSimulationEnabled(this.isPicture
+                ? pawn.visible
+                : (pawn === player || pawn.isInteractive()) && !pawn.isInStasis(currentTime));
+            animation.holdPose(component.isDistant && pawn.visible && ++turn % 2 === 0);
         }
     }
 
@@ -152,10 +163,11 @@ export class PawnCrowdComponent {
         }
     }
 
-    public updatePawnVisibility(player: Player, frustum: Frustum, origin: Vector3, frustumCullingEnabled: boolean, inWorld: boolean, isObserving: boolean): void {
+    public updatePawnVisibility(player: Player, frustum: Frustum, origin: Vector3, frustumCullingEnabled: boolean, inWorld: boolean, isObserving: boolean, cameraPosition: Vector3, target: BaseActor): void {
         const range = Math.fround(this.getPawnRange()) * CLIPPING_RANGE_SCALE;
         const originX = Math.fround(origin.x), originY = Math.fround(origin.y);
         const limit = inWorld ? this.pawnLimit : 10000;
+        const distantPose = this.projectors.pawnShadowFrameTime < 1000 / 40 ? DISTANT_POSE : SLOW_DISTANT_POSE;
 
         this.arrVisiblePawns.length = 0;
         this.projectors.largeShadowCasters.clear();
@@ -164,7 +176,17 @@ export class PawnCrowdComponent {
             const filterPawn = resetDynamicActorFilter(pawn);
             const state = this.resolvePawnLocation(pawn);
             const dx = Math.fround(state.position.x) - originX, dy = Math.fround(state.position.y) - originY;
-            const inRange = inWorld ? component.updateActorView(Math.sqrt(dx * dx + dy * dy), range) : component.prepareActorView();
+            const distance = inWorld ? Math.sqrt(dx * dx + dy * dy) : 0;
+            const inRange = inWorld ? component.updateActorView(distance, range) : component.prepareActorView();
+            if (this.isTouch) {
+                // Keep foreground and interaction detail. Separate thresholds prevent flicker at the boundary.
+                const nearCamera = component.lowDetail ? 224 : 256;
+                component.lowDetail = inWorld && !this.isPicture && pawn !== player && pawn !== target
+                    && distance > (component.lowDetail ? 96 : 112) && state.position.distanceToSquared(cameraPosition) > nearCamera * nearCamera;
+            }
+
+            component.isDistant = inWorld && !this.isPicture && pawn !== player && pawn !== target
+                && state.position.distanceToSquared(cameraPosition) > distantPose * distantPose;
 
             if (!state.sector || !state.sector.staticMeshGroup) {
                 pawn.visible = this.isPicture && !pawn.checkLoadingResource(false);
@@ -202,7 +224,11 @@ export class PawnCrowdComponent {
             }
         }
         if (this.arrVisiblePawns.length > limit)
-            this.arrVisiblePawns.sort((a, b) => a.getParent().position.distanceToSquared(origin) - b.getParent().position.distanceToSquared(origin));
+            this.arrVisiblePawns.sort((a, b) => {
+                const left = a.getParent(), right = b.getParent();
+                if (left === target || right === target) return Number(right === target) - Number(left === target);
+                return left.position.distanceToSquared(origin) - right.position.distanceToSquared(origin);
+            });
         this.arrVisiblePawns.forEach((component, index) => {
             component.getParent().visible = index < limit;
             if (index < limit) component.createSkin();

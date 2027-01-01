@@ -1,4 +1,4 @@
-import { preferences } from "../preferences";
+import { preferences, useRussian } from "../preferences";
 import { SystemMessageGroup_T } from "../assets/decode-worker/decode-protocol";
 import { Say2_T } from "../network/game-packets";
 import NCChatListBox from "./nc-chat-list-box";
@@ -138,12 +138,12 @@ export class NCChatWnd { // NCChatWnd (vtable 0x101acbc8): NCConsole 0x10062948 
             this.imeMode.hidden = true;
             this.editBox = layer.edit(this.element, 23, 0, 232, 46);
             this.editBox.input.enterKeyHint = "send";
-            this.editBox.input.setAttribute("aria-label", "Сообщение");
+            this.editBox.input.setAttribute("aria-label", useRussian() ? "Сообщение" : "Message");
             this.editBox.input.classList.add("touch-message");
             this.sendButton = document.createElement("button");
             this.sendButton.type = "button";
             this.sendButton.className = "touch-send";
-            this.sendButton.textContent = "Отправить";
+            this.sendButton.textContent = useRussian() ? "Отправить" : "Send";
             this.sendButton.addEventListener("mousedown", event => event.preventDefault()); // keep the input and keyboard up
             this.sendButton.addEventListener("click", () => this.submit(this.editBox.getValue()));
             this.element.appendChild(this.sendButton);

@@ -16,6 +16,31 @@ function replaceOnce(source, name, from, to) {
     return source.replace(from, to);
 }
 
+// Keep Three's arithmetic order, but write the inverse transpose directly into
+// the draw object's Float64Array. No intermediate copy, inversion or transpose.
+function getObjectNormalMatrix(matrix) {
+    const m = matrix.elements, out = this.elements;
+    const a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], f = m[9], g = m[2], h = m[6], i = m[10];
+    const x = i * e - h * f, y = h * c - i * b, z = f * b - e * c;
+    const det = a * x + d * y + g * z;
+    if (det === 0) {
+        out.fill(0);
+        return this;
+    }
+
+    const inv = 1 / det;
+    out[0] = x * inv;
+    out[1] = y * inv;
+    out[2] = z * inv;
+    out[3] = (g * f - i * d) * inv;
+    out[4] = (i * a - g * c) * inv;
+    out[5] = (d * c - f * a) * inv;
+    out[6] = (h * d - g * e) * inv;
+    out[7] = (g * b - h * a) * inv;
+    out[8] = (e * a - d * b) * inv;
+    return this;
+}
+
 module.exports = function(source) {
     const name = path.basename(this.resourcePath);
 
@@ -27,8 +52,9 @@ module.exports = function(source) {
         case "Object3D.js":
             source = replaceOnce(source, name, "const scale = new Vector3( 1, 1, 1 );", `const scale = new Vector3( 1, 1, 1 );
         const normalMatrix = new Matrix3();
-        normalMatrix.elements = new Float64Array( normalMatrix.elements );`);
-            return replaceOnce(source, name, "value: new Matrix3()", "value: normalMatrix");
+        normalMatrix.elements = new Float64Array( normalMatrix.elements );
+        normalMatrix.getNormalMatrix = getObjectNormalMatrix;`);
+            return replaceOnce(source, name, "value: new Matrix3()", "value: normalMatrix") + "\n" + getObjectNormalMatrix.toString();
         case "WebGLUniforms.js": {
             source = replaceOnce(source, name, "this.setValue = getSingularSetter( activeInfo.type );", `this.setValue = getSingularSetter( activeInfo.type );
         if ( this.setValue === setValueM4 ) this.cache = new Float64Array( 16 ).fill( NaN );

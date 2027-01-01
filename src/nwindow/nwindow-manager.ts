@@ -338,6 +338,7 @@ export class NWindowManager {
         this.canvas.beginFrame();
 
         if (hasOverlay) this.overlayPaint(this.canvas);
+        this.canvas.endFrame();
 
         this.isDirty = false;
     }
